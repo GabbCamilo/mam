@@ -372,6 +372,30 @@ async fn source_cancelar_operacao(
 }
 
 #[tauri::command]
+async fn source_limpar_operacoes_finalizadas(
+    source_manager: tauri::State<'_, Arc<SourceIntegrationManager>>,
+) -> Result<usize, String> {
+    Ok(mam_interface::source_limpar_operacoes_finalizadas(
+        source_manager.inner().clone(),
+    )
+    .await)
+}
+
+#[tauri::command]
+async fn bridge_obter_info(
+    bridge: tauri::State<'_, Arc<mam_interface::bridge::BridgeState>>,
+) -> Result<mam_interface::bridge::BridgeInfo, String> {
+    Ok(bridge.info().await)
+}
+
+#[tauri::command]
+async fn bridge_rotacionar_token(
+    bridge: tauri::State<'_, Arc<mam_interface::bridge::BridgeState>>,
+) -> Result<mam_interface::bridge::BridgeInfo, String> {
+    bridge.rotacionar_token().await
+}
+
+#[tauri::command]
 async fn source_obter_capa(url: String) -> Result<String, String> {
     if_source_obter_capa(url).await
 }
@@ -537,9 +561,32 @@ async fn capturar_janela_assistida_do_webview(
                         .filter(function(u){{ return u && u.indexOf('http') === 0; }})
                         .slice(-20);
                 }} catch(e) {{}}
+                var extraLinks = [];
+                try {{
+                    var coletarDe = function(root) {{
+                        if (!root || !root.querySelectorAll) return;
+                        root.querySelectorAll('a[href],[data-href],[data-url],[data-link]').forEach(function(el){{
+                            var h = el.getAttribute('href') || el.getAttribute('data-href') || el.getAttribute('data-url') || el.getAttribute('data-link') || '';
+                            if (h && h.indexOf('#') !== 0 && h.indexOf('javascript:') !== 0) {{
+                                try {{ extraLinks.push(new URL(h, location.href).href); }} catch(e) {{}}
+                            }}
+                        }});
+                        root.querySelectorAll('*').forEach(function(el){{
+                            if (el.shadowRoot) coletarDe(el.shadowRoot);
+                        }});
+                    }};
+                    coletarDe(document);
+                }} catch(e) {{}}
+                var htmlBase = document.documentElement ? document.documentElement.outerHTML : '';
+                if (extraLinks.length > 0) {{
+                    var uniq = Array.from(new Set(extraLinks)).slice(0, 800);
+                    htmlBase += '\n<!-- MAM_EXTRACTED_LINKS -->\n<div data-mam-links="1">' +
+                        uniq.map(function(u){{ return '<a href="' + u.replace(/"/g, '&quot;') + '">Cap</a>'; }}).join('') +
+                        '</div>';
+                }}
                 var payload = JSON.stringify({{
                     url: location.href,
-                    html: document.documentElement ? document.documentElement.outerHTML : '',
+                    html: htmlBase,
                     urls_imagens: imgs,
                     xhr_endpoints: xhrs
                 }});
@@ -956,6 +1003,24 @@ async fn library_excluir_obra(
 }
 
 #[tauri::command]
+async fn library_agrupar_obras(
+    db: tauri::State<'_, Arc<Database>>,
+    library_manager: tauri::State<'_, Arc<LibraryManager>>,
+    obras_ids: Vec<String>,
+    titulo_destino: String,
+    obra_destino_id: Option<String>,
+) -> Result<Obra, String> {
+    mam_interface::library_agrupar_obras(
+        db.inner().clone(),
+        library_manager.inner().clone(),
+        obras_ids,
+        titulo_destino,
+        obra_destino_id,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn library_criar_volume_com_capitulos(
     db: tauri::State<'_, Arc<Database>>,
     library_manager: tauri::State<'_, Arc<LibraryManager>>,
@@ -1118,6 +1183,7 @@ pub fn run() {
       source_importar_extrator,
       library_excluir_capitulo,
       library_excluir_obra,
+      library_agrupar_obras,
       library_criar_volume_com_capitulos,
       library_renomear_volume,
       library_renomear_capitulo,
@@ -1135,6 +1201,9 @@ pub fn run() {
       source_pausar_operacao,
       source_retomar_operacao,
       source_cancelar_operacao,
+      source_limpar_operacoes_finalizadas,
+      bridge_obter_info,
+      bridge_rotacionar_token,
       source_buscar_obras_por_conector,
       source_listar_conectores,
       source_verificar_atualizacao_conectores,
@@ -1182,8 +1251,17 @@ pub fn run() {
       app.manage(Arc::new(chapter_manager));
 
       // Inicializa o LibraryManager como estado
-      let library_manager = LibraryManager::nova(db_arc.clone(), raiz_biblioteca);
-      app.manage(Arc::new(library_manager));
+      let library_manager = Arc::new(LibraryManager::nova(db_arc.clone(), raiz_biblioteca));
+      app.manage(library_manager.clone());
+
+      // Inicia a ponte HTTP loopback (127.0.0.1) para a Extensão Web
+      let bridge_rt_db = db_arc.clone();
+      let bridge_rt_lm = library_manager.clone();
+      if let Ok(bridge_state) = tauri::async_runtime::block_on(async {
+        mam_interface::bridge::iniciar_ponte_local(bridge_rt_db, bridge_rt_lm)
+      }) {
+        app.manage(bridge_state);
+      }
 
       // Inicializa o ArchiveManager como estado
       let archive_manager = ArchiveManager::nova(db_arc.clone());

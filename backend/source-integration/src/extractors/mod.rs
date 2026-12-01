@@ -136,6 +136,7 @@ async fn baixar_e_validar_paginas<F>(
     urls: &[String],
     referer_fallback: Option<&str>,
     usar_headers_conector: bool,
+    cancel_flag: Option<&std::sync::atomic::AtomicBool>,
     mut on_progress: F,
 ) -> Result<Vec<(&'static str, Vec<u8>)>, SourceError>
 where
@@ -152,6 +153,9 @@ where
     let total = urls.len();
     let mut paginas_bytes: Vec<(&'static str, Vec<u8>)> = Vec::with_capacity(total);
     for (idx, url_img) in urls.iter().enumerate() {
+        if cancel_flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(SourceError::Operacao("Operação cancelada".to_string()));
+        }
         validar_url_http_segura(url_img)?;
         let mut req = client.get(url_img);
         if usar_headers_conector {
@@ -296,7 +300,8 @@ impl RegistroExtratores {
             .filter(|o| !o.is_empty())
             .map(|o| format!("{}/", o));
 
-        let paginas_bytes = baixar_e_validar_paginas(&urls, origem_ref.as_deref(), false, |_, _| {}).await?;
+        let paginas_bytes =
+            baixar_e_validar_paginas(&urls, origem_ref.as_deref(), false, None, |_, _| {}).await?;
 
         let cbz_bytes = empacotar_paginas_em_cbz(&paginas_bytes)?;
         let hash = format!("{:x}", Sha256::digest(&cbz_bytes));
@@ -405,11 +410,28 @@ impl RegistroExtratores {
     pub async fn baixar_capitulo_cbz_por_url_com_progresso<F>(
         &self,
         url_capitulo: &str,
-        mut on_progress: F,
+        on_progress: F,
     ) -> Result<Vec<u8>, SourceError>
     where
         F: FnMut(usize, usize) + Send,
     {
+        self.baixar_capitulo_cbz_por_url_controlado(url_capitulo, None, on_progress)
+            .await
+    }
+
+    /// Baixa todas as páginas de um capítulo com suporte a cancelamento cooperativo por página.
+    pub async fn baixar_capitulo_cbz_por_url_controlado<F>(
+        &self,
+        url_capitulo: &str,
+        cancel_flag: Option<&std::sync::atomic::AtomicBool>,
+        on_progress: F,
+    ) -> Result<Vec<u8>, SourceError>
+    where
+        F: FnMut(usize, usize) + Send,
+    {
+        if cancel_flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(SourceError::Operacao("Operação cancelada".to_string()));
+        }
         let extrator = self
             .selecionar(Some(url_capitulo))
             .ok_or_else(|| SourceError::Operacao("Nenhum extrator registrado".to_string()))?;
@@ -441,6 +463,7 @@ impl RegistroExtratores {
             &urls_paginas,
             Some(&referer_padrao),
             true,
+            cancel_flag,
             on_progress,
         )
         .await?;
@@ -543,6 +566,9 @@ pub async fn descobrir_capitulos_por_link_com_biblioteca(
                 "Nenhum link de capítulo reconhecido no HTML fornecido.".to_string(),
             ));
         }
+        if let Some(raiz) = raiz_biblioteca {
+            registrar_aprendizado_descoberta(raiz, url_limpa, &extraida.capitulos, &padroes_extra);
+        }
         return Ok(extraida);
     }
 
@@ -615,6 +641,24 @@ pub async fn descobrir_capitulos_por_link_com_biblioteca(
                                 let via_wc = extrair_capitulos_de_html(url_limpa, &wc_html);
                                 if via_wc.capitulos.len() > extraida.capitulos.len() {
                                     extraida.capitulos = via_wc.capitulos;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Suporte automático a React Router v7 Single Fetch (/obra/<slug>.data)
+                if url_limpa.to_lowercase().contains("/obra/") && !base_origin_fetch_vazio(url_limpa) {
+                    let data_url = format!("{}.data", url_limpa.trim_end_matches('/'));
+                    if let Ok(resp_data) = client.get(&data_url).send().await {
+                        if resp_data.status().is_success() {
+                            if let Ok(data_body) = resp_data.text().await {
+                                let via_data = extrair_capitulos_de_payload_react_router(
+                                    url_limpa,
+                                    &data_body,
+                                );
+                                if via_data.len() > extraida.capitulos.len() {
+                                    extraida.capitulos = via_data;
                                 }
                             }
                         }
@@ -912,9 +956,22 @@ pub fn extrair_capitulos_de_html_com_padroes(
         });
     }
 
-    // Camada 2: Varredura em JSON/scripts embutidos (ex.: __NEXT_DATA__ ou listas hidratadas)
-    if capitulos.is_empty() && !caminho_obra.is_empty() {
-        for cand in extrair_urls_scripts(html, &base_origin, url_obra) {
+    let apenas_cta_inicial = !capitulos.is_empty()
+        && capitulos.len() <= 2
+        && capitulos.iter().all(|c| {
+            c.titulo.as_deref().is_some_and(|t| {
+                let tl = t.trim().to_lowercase();
+                tl == "ler agora"
+                    || tl == "read now"
+                    || tl == "start reading"
+                    || tl == "ler primeiro"
+                    || tl == "read first"
+            })
+        });
+
+    // Camada 2: Varredura em JSON/scripts embutidos (ex.: __NEXT_DATA__, __next_f ou listas hidratadas)
+    if (capitulos.is_empty() || apenas_cta_inicial) && !caminho_obra.is_empty() {
+        for cand in extrair_urls_scripts(html, &base_origin, url_obra, padroes_extra) {
             if !eh_link_capitulo(&cand, &caminho_obra, padroes_extra) {
                 continue;
             }
@@ -933,6 +990,48 @@ pub fn extrair_capitulos_de_html_com_padroes(
                 url: Some(cand),
                 idioma,
             });
+        }
+    }
+
+    // Camada 2.5: Atributos SPA (data-href, data-url, data-link, onclick) em elementos não-<a>
+    if capitulos.is_empty() || apenas_cta_inicial {
+        for cand in extrair_urls_atributos_spa(html, &base_origin, url_obra) {
+            if !eh_link_capitulo(&cand, &caminho_obra, padroes_extra) {
+                continue;
+            }
+            let normalizada = cand.trim_end_matches('/').to_string();
+            if !vistos.insert(normalizada) {
+                continue;
+            }
+            let numero = extrair_numero_capitulo(&cand, "");
+            let idioma = detectar_idioma_link(&cand, "");
+            capitulos.push(CapituloBuscaResultado {
+                fonte_id: "extrator-link".to_string(),
+                obra_id_fonte: url_obra.to_string(),
+                capitulo_id_fonte: cand.clone(),
+                numero,
+                titulo: None,
+                url: Some(cand),
+                idioma,
+            });
+        }
+    }
+
+    // Camada 2.75: Cards virtualizados sem <a href> (ex.: div.cursor-pointer com "Cap. 148 - Título" em nexusmangas.com)
+    if capitulos.is_empty() || apenas_cta_inicial {
+        let cards_virtuais =
+            extrair_capitulos_cards_sem_href(url_obra, html, &base_origin, &caminho_obra);
+        if !cards_virtuais.is_empty() {
+            if apenas_cta_inicial {
+                capitulos.clear();
+                vistos.clear();
+            }
+            for cap in cards_virtuais {
+                let norm = cap.capitulo_id_fonte.trim_end_matches('/').to_string();
+                if vistos.insert(norm) {
+                    capitulos.push(cap);
+                }
+            }
         }
     }
 
@@ -1009,7 +1108,12 @@ fn extrair_data_number(tag: &str) -> Option<i32> {
     None
 }
 
-fn extrair_urls_scripts(html: &str, base_origin: &str, url_obra: &str) -> Vec<String> {
+fn extrair_urls_scripts(
+    html: &str,
+    base_origin: &str,
+    url_obra: &str,
+    padroes_extra: &[String],
+) -> Vec<String> {
     let mut out = Vec::new();
     let lower = html.to_lowercase();
     let mut offset = 0;
@@ -1026,20 +1130,234 @@ fn extrair_urls_scripts(html: &str, base_origin: &str, url_obra: &str) -> Vec<St
         let body = html[start_body..end_body]
             .replace("\\/", "/")
             .replace("\\u002F", "/")
-            .replace("\\u002f", "/");
+            .replace("\\u002f", "/")
+            .replace("\\\"", "\"");
         offset = end_body;
 
         for token in body.split(['"', '\'']) {
             let t = token.trim();
-            if t.contains("/chapter/")
-                || t.contains("/chapters/")
-                || t.contains("/chapter-detail/")
-                || t.contains("/capitulo-")
-                || t.contains("/chapter-")
-                || t.contains("/read/")
-                || t.contains("/reader/")
-            {
+            if t.is_empty() || t.len() > 512 {
+                continue;
+            }
+            let t_lower = t.to_lowercase();
+            let bate_nativo = t_lower.contains("/chapter/")
+                || t_lower.contains("/chapters/")
+                || t_lower.contains("/chapter-detail/")
+                || t_lower.contains("/capitulo/")
+                || t_lower.contains("/capitulos/")
+                || t_lower.contains("/capitulo-")
+                || t_lower.contains("/chapter-")
+                || t_lower.contains("/read/")
+                || t_lower.contains("/reader/");
+            let bate_extra = padroes_extra.iter().any(|p| {
+                let prefix = p.strip_suffix("{num}").unwrap_or(p.as_str()).to_lowercase();
+                prefix.len() >= 3 && t_lower.contains(&prefix)
+            });
+            if bate_nativo || bate_extra {
                 out.push(resolver_url(t, base_origin, url_obra));
+            }
+        }
+    }
+    out
+}
+
+fn extrair_urls_atributos_spa(html: &str, base_origin: &str, url_obra: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let lower = html.to_lowercase();
+    for attr in ["data-href=", "data-url=", "data-link=", "onclick="] {
+        let mut offset = 0;
+        while let Some(pos) = lower[offset..].find(attr) {
+            let start = offset + pos + attr.len();
+            offset = start;
+            let rest = html[start..].trim_start();
+            let Some(quote) = rest.chars().next() else {
+                continue;
+            };
+            if quote != '"' && quote != '\'' {
+                continue;
+            }
+            let Some(end) = rest[1..].find(quote) else {
+                continue;
+            };
+            let val = rest[1..1 + end].trim();
+            if attr == "onclick=" {
+                for tok in val.split(['\'', '"', '(', ')', ' ', ';']) {
+                    let t = tok.trim();
+                    if t.starts_with('/') || t.starts_with("http") {
+                        out.push(resolver_url(t, base_origin, url_obra));
+                    }
+                }
+            } else if !val.is_empty() && !val.starts_with('#') && !val.starts_with("javascript:") {
+                out.push(resolver_url(val, base_origin, url_obra));
+            }
+        }
+    }
+    out
+}
+
+fn registrar_aprendizado_descoberta(
+    raiz_biblioteca: &Path,
+    url_obra: &str,
+    capitulos: &[CapituloBuscaResultado],
+    padroes_candidatos: &[String],
+) {
+    let dominio = url_obra
+        .split("://")
+        .nth(1)
+        .unwrap_or(url_obra)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("www.")
+        .to_lowercase();
+    let dom_opt = if dominio.is_empty() {
+        None
+    } else {
+        Some(dominio.as_str())
+    };
+    let paths: Vec<String> = capitulos
+        .iter()
+        .filter_map(|c| c.url.as_deref())
+        .map(extrair_caminho_url)
+        .collect();
+    for p in padroes_candidatos {
+        let prefix = p.strip_suffix("{num}").unwrap_or(p.as_str());
+        if prefix.len() < 3 {
+            continue;
+        }
+        let casou = paths.iter().any(|c| c.contains(prefix));
+        if casou {
+            let _ = crate::ai_memory::GerenciadorMemoriaIA::registrar_sucesso(
+                raiz_biblioteca,
+                crate::ai_memory::TipoPadraoMemoria::UrlCapitulo,
+                p,
+                dom_opt,
+            );
+        }
+    }
+}
+
+fn base_origin_fetch_vazio(url: &str) -> bool {
+    extrair_origem(url).is_empty()
+}
+
+fn extrair_slug_obra(caminho_obra: &str, html: &str) -> Option<String> {
+    if let Some(pos) = caminho_obra.find("/obra/") {
+        let slug = caminho_obra[pos + "/obra/".len()..]
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !slug.is_empty() {
+            return Some(slug.to_string());
+        }
+    }
+    let lower = html.to_lowercase();
+    if let Some(pos) = lower.find("/capitulo/") {
+        let rest = &html[pos + "/capitulo/".len()..];
+        let slug = rest.split(['/', '"', '\'', '?', '#']).next().unwrap_or("").trim();
+        if !slug.is_empty() {
+            return Some(slug.to_string());
+        }
+    }
+    None
+}
+
+/// Extrai capítulos de cards virtualizados sem `<a href>` (ex.: `div.cursor-pointer` com `Cap. 148 - Título`).
+fn extrair_capitulos_cards_sem_href(
+    url_obra: &str,
+    html: &str,
+    base_origin: &str,
+    caminho_obra: &str,
+) -> Vec<CapituloBuscaResultado> {
+    let Some(slug) = extrair_slug_obra(caminho_obra, html) else {
+        return Vec::new();
+    };
+    if base_origin.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut nums_vistos = std::collections::HashSet::new();
+    let mut offset = 0;
+
+    while let Some(pos) = html[offset..].find("Cap. ") {
+        let abs = offset + pos;
+        offset = abs + 5;
+        let trecho = &html[abs + 5..html.len().min(abs + 260)];
+        let digits: String = trecho.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let Ok(num) = digits.parse::<i32>() else {
+            continue;
+        };
+        if !nums_vistos.insert(num) {
+            continue;
+        }
+        let resto_raw = &trecho[digits.len()..];
+        let end_span = resto_raw.find("</span>").unwrap_or(0);
+        let titulo_limpo = if end_span > 0 {
+            limpar_tags_html(&resto_raw[..end_span])
+                .trim_start_matches(['-', '—', ':'])
+                .trim()
+                .to_string()
+        } else {
+            String::new()
+        };
+        let url_cap = format!("{}/capitulo/{}/{}", base_origin, slug, num);
+        let titulo = if titulo_limpo.is_empty() {
+            Some(format!("Capítulo {}", num))
+        } else {
+            Some(format!("Cap. {} — {}", num, titulo_limpo))
+        };
+        out.push(CapituloBuscaResultado {
+            fonte_id: "extrator-link".to_string(),
+            obra_id_fonte: url_obra.to_string(),
+            capitulo_id_fonte: url_cap.clone(),
+            numero: Some(num),
+            titulo,
+            url: Some(url_cap),
+            idioma: Some("pt-br".to_string()),
+        });
+    }
+    out
+}
+
+/// Extrai capítulos de respostas `.data` (React Router v7 Single Fetch) contendo números/slugs de capítulos.
+fn extrair_capitulos_de_payload_react_router(
+    url_obra: &str,
+    payload: &str,
+) -> Vec<CapituloBuscaResultado> {
+    let base_origin = extrair_origem(url_obra);
+    let caminho_obra = extrair_caminho_url(url_obra);
+    let Some(slug) = extrair_slug_obra(&caminho_obra, payload) else {
+        return Vec::new();
+    };
+    if base_origin.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut nums = std::collections::HashSet::new();
+    let mut offset = 0;
+    let marker = format!("/capitulo/{}/", slug);
+    while let Some(pos) = payload[offset..].find(&marker) {
+        let abs = offset + pos + marker.len();
+        offset = abs;
+        let digits: String = payload[abs..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(num) = digits.parse::<i32>() {
+            if nums.insert(num) {
+                let url_cap = format!("{}/capitulo/{}/{}", base_origin, slug, num);
+                out.push(CapituloBuscaResultado {
+                    fonte_id: "extrator-link".to_string(),
+                    obra_id_fonte: url_obra.to_string(),
+                    capitulo_id_fonte: url_cap.clone(),
+                    numero: Some(num),
+                    titulo: Some(format!("Capítulo {}", num)),
+                    url: Some(url_cap),
+                    idioma: Some("pt-br".to_string()),
+                });
             }
         }
     }
@@ -1237,6 +1555,10 @@ fn eh_link_capitulo(url_completa: &str, caminho_obra: &str, padroes_extra: &[Str
     let url_lower = url_completa.to_lowercase();
     let tem_padrao_capitulo = caminho.contains("/chapter/")
         || caminho.contains("/chapters/")
+        || caminho.contains("/capitulo/")
+        || caminho.contains("/capitulos/")
+        || caminho.contains("/cap/")
+        || caminho.contains("/ch/")
         || caminho.contains("/capitulo-")
         || caminho.contains("/chapter-")
         || caminho.contains("/cap-")
@@ -2090,6 +2412,124 @@ mod tests {
         assert_eq!(
             extrair_titulo_obra(html, "/series/mahou-shoujo-madokamagica-majuu-hen.ZDKd5Q"),
             "Mahou Shoujo Madoka Magica: Majuu-hen"
+        );
+    }
+
+    #[test]
+    fn extrai_capitulos_nexusmangas_via_anchor_script_rsc_e_data_href() {
+        let url_obra = "https://www.nexusmangas.com/obra/tensei-shitara-slime-datta-ken";
+        let html_anchor = r#"
+            <html><head><title>Tensei Shitara Slime Datta Ken</title></head><body>
+              <a href="/capitulo/tensei-shitara-slime-datta-ken/148">Capítulo 148</a>
+            </body></html>
+        "#;
+        let res_anchor = extrair_capitulos_de_html(url_obra, html_anchor);
+        assert_eq!(res_anchor.capitulos.len(), 1);
+        assert_eq!(res_anchor.capitulos[0].numero, Some(148));
+        assert!(eh_url_capitulo_direto(
+            "https://www.nexusmangas.com/capitulo/tensei-shitara-slime-datta-ken/148",
+            &[]
+        ));
+
+        let html_rsc = r#"
+            <html><head><title>Tensei Shitara Slime Datta Ken</title></head><body>
+              <script>self.__next_f.push([1,"{\"href\":\"\/capitulo\/tensei-shitara-slime-datta-ken\/147\"}"])</script>
+            </body></html>
+        "#;
+        let res_rsc = extrair_capitulos_de_html(url_obra, html_rsc);
+        assert_eq!(res_rsc.capitulos.len(), 1);
+        assert_eq!(res_rsc.capitulos[0].numero, Some(147));
+
+        let html_spa = r#"
+            <html><head><title>Tensei Shitara Slime Datta Ken</title></head><body>
+              <div class="cap-card" data-href="/capitulo/tensei-shitara-slime-datta-ken/146">146</div>
+            </body></html>
+        "#;
+        let res_spa = extrair_capitulos_de_html(url_obra, html_spa);
+        assert_eq!(res_spa.capitulos.len(), 1);
+        assert_eq!(res_spa.capitulos[0].numero, Some(146));
+    }
+
+    #[tokio::test]
+    async fn extrai_capitulos_nexusmangas_de_lista_virtualizada_sem_href_e_reforca_ia() {
+        let url_obra = "https://www.nexusmangas.com/obra/tensei-shitara-slime-datta-ken";
+        let html_real = r#"
+            <html><head><title>Tensei Shitara Slime Datta Ken</title></head><body>
+              <a class="w-full" href="/capitulo/tensei-shitara-slime-datta-ken/1" data-discover="true">Ler Agora</a>
+              <div class="max-h-[850px] overflow-y-auto">
+                <div style="padding-top: 0px; padding-bottom: 24388px;">
+                  <div class="group flex cursor-pointer">
+                    <span>Cap. 148<span>- À Terra Prometida</span></span>
+                    <a href="/scan/nexus" data-discover="true">NX Scan</a>
+                  </div>
+                  <div class="group flex cursor-pointer">
+                    <span>Cap. 147<span>- Fora da Prisao</span></span>
+                    <a href="/scan/nexus" data-discover="true">NX Scan</a>
+                  </div>
+                  <div class="group flex cursor-pointer">
+                    <span>Cap. 146<span>- O Fim da Memória Réquiem</span></span>
+                    <a href="/scan/nexus" data-discover="true">NX Scan</a>
+                  </div>
+                </div>
+              </div>
+            </body></html>
+        "#;
+
+        let base = std::env::temp_dir().join(format!("mam_nexus_ia_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let res = descobrir_capitulos_por_link_com_biblioteca(
+            url_obra,
+            Some(html_real),
+            Some("pt-br"),
+            Some(&base),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.capitulos.len(), 3);
+        assert_eq!(res.capitulos[0].numero, Some(146));
+        assert_eq!(
+            res.capitulos[0].url.as_deref(),
+            Some("https://www.nexusmangas.com/capitulo/tensei-shitara-slime-datta-ken/146")
+        );
+        assert_eq!(res.capitulos[1].numero, Some(147));
+        assert_eq!(res.capitulos[2].numero, Some(148));
+
+        let mem = crate::ai_memory::GerenciadorMemoriaIA::carregar(Some(&base));
+        assert!(mem
+            .padroes_url
+            .iter()
+            .any(|p| p.valor == "/capitulo/" && p.hits >= 1));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extrair_capitulos_react_router_data_e_seletores_conectores_funcionais() {
+        let url_obra = "https://www.nexusmangas.com/obra/tensei-shitara-slime-datta-ken";
+        let payload_data = r#"[{"url":"/capitulo/tensei-shitara-slime-datta-ken/148"},{"url":"/capitulo/tensei-shitara-slime-datta-ken/147"},{"url":"/capitulo/tensei-shitara-slime-datta-ken/1"}]"#;
+        let caps = extrair_capitulos_de_payload_react_router(url_obra, payload_data);
+        assert_eq!(caps.len(), 3);
+
+        let reg = RegistroExtratores::padrao();
+        assert_eq!(
+            reg.selecionar(Some("https://mangadex.org/chapter/11111111-1111-1111-1111-111111111111"))
+                .unwrap()
+                .id(),
+            "mangadex"
+        );
+        assert_eq!(
+            reg.selecionar(Some("https://mangafire.to/read/medaka-box.123/en/chapter-1"))
+                .unwrap()
+                .id(),
+            "mangafire"
+        );
+        assert_eq!(
+            reg.selecionar(Some("https://www.nexusmangas.com/capitulo/tensei-shitara-slime-datta-ken/148"))
+                .unwrap()
+                .id(),
+            "generico"
         );
     }
 }

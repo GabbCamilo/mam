@@ -412,6 +412,23 @@
       "requer_cdp": "auto",
       "seletores_imagem": ["img[src]", "img[data-src]"],
       "rejeitar_tokens_imagem": ["logo", "avatar", "favicon"]
+    },
+    {
+      "id": "nexusmangas",
+      "nome": "Nexus Mangas",
+      "versao": "1.0.0",
+      "tipo": "web-cdp",
+      "dominios": ["nexusmangas.com"],
+      "url_busca": null,
+      "padroes_url_capitulo": ["/capitulo/"],
+      "seletor_link": "div.cursor-pointer",
+      "seletor_idioma_linha": null,
+      "seletor_paginacao": null,
+      "requer_cdp": "auto",
+      "seletores_imagem": ["img[src]", "img[data-src]", "img[data-url]"],
+      "rejeitar_tokens_imagem": ["logo", "avatar", "favicon", "banner"],
+      "headers_imagem": { "Referer": "https://www.nexusmangas.com/" },
+      "estrategia_descoberta": "cdp-network-json"
     }
   ]
 }

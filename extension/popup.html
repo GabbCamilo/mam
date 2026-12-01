@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <title>MAM Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="hdr">
+      <span class="logo">MAM</span>
+      <div>
+        <div class="title">MAM Web Bridge</div>
+        <div id="statusText" class="sub">Desconectado</div>
+      </div>
+    </header>
+
+    <section class="card">
+      <label class="lbl">URL Local do MAM</label>
+      <input id="urlBase" type="text" placeholder="http://127.0.0.1:47821" />
+      <label class="lbl">Token de Pareamento</label>
+      <input id="token" type="password" placeholder="Cole o token exibido no MAM" />
+      <button id="btnConectar" class="btn primary">Conectar e Salvar</button>
+    </section>
+
+    <section class="card">
+      <label class="lbl">Obra de Destino (Capítulo Único)</label>
+      <select id="obraDestino">
+        <option value="">Detectar automaticamente</option>
+      </select>
+      <div class="row">
+        <div>
+          <label class="lbl">Nº Capítulo</label>
+          <input id="numCap" type="number" min="0" value="1" />
+        </div>
+        <div>
+          <label class="lbl">Título (se novo)</label>
+          <input id="tituloObra" type="text" placeholder="Opcional" />
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btnDescobrir" class="btn">🔎 Descobrir Capítulos da Obra</button>
+        <button id="btnCapitulo" class="btn primary">📥 Enviar Capítulo Atual (.cbz)</button>
+        <button id="btnEnsinar" class="btn">🎓 Ensinar IA com esta Página</button>
+      </div>
+    </section>
+
+    <div id="logMsg" class="log">Pronto.</div>
+    <script src="popup.js"></script>
+  </body>
+</html>

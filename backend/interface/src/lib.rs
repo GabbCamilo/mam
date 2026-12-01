@@ -8,6 +8,8 @@
 //! As funções aqui são lógica de negócio pura (sem macro Tauri).
 //! O macro #[command] é aplicado no src-tauri via wrappers.
 
+pub mod bridge;
+
 use std::sync::Arc;
 use std::path::Path;
 
@@ -580,6 +582,13 @@ pub async fn source_cancelar_operacao(
         .cancelar_operacao(&id_operacao, library_manager.raiz())
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Remove da memória operações já finalizadas ou canceladas (preserva ativas e pausadas).
+pub async fn source_limpar_operacoes_finalizadas(
+    source_manager: Arc<SourceIntegrationManager>,
+) -> usize {
+    source_manager.limpar_operacoes_finalizadas().await
 }
 
 /// Baixa uma imagem de capa pelo backend Rust (evitando bloqueio de Referer/CSP no WebView).
@@ -1674,6 +1683,69 @@ pub async fn library_excluir_capitulo(
             .await;
     }
     Ok(())
+}
+
+/// Agrupa/mescla múltiplas obras selecionadas em uma obra destino (existente ou recém-criada).
+pub async fn library_agrupar_obras(
+    db: Arc<Database>,
+    library_manager: Arc<LibraryManager>,
+    obras_ids: Vec<String>,
+    titulo_destino: String,
+    obra_destino_id: Option<String>,
+) -> Result<Obra, String> {
+    if obras_ids.is_empty() {
+        return Err("Selecione ao menos uma obra para agrupar.".to_string());
+    }
+    let titulo_limpo = titulo_destino.trim();
+    let todas = db.listar_obras().await.map_err(|e| e.to_string())?;
+
+    let destino = if let Some(id_dest) = obra_destino_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        todas
+            .into_iter()
+            .find(|o| o.id.to_string() == id_dest)
+            .ok_or_else(|| "Obra destino não encontrada.".to_string())?
+    } else {
+        if titulo_limpo.is_empty() {
+            return Err("Informe o nome do agrupamento ou escolha uma obra destino.".to_string());
+        }
+        if let Some(existente) = todas.into_iter().find(|o| o.titulo.eq_ignore_ascii_case(titulo_limpo)) {
+            existente
+        } else {
+            let slug = mam_source_integration::sanitizar_nome(titulo_limpo);
+            let caminho_rel = format!("Manga/{}", slug);
+            library_manager
+                .criar_obra(titulo_limpo.to_string(), caminho_rel, Some("agrupamento".to_string()))
+                .await
+                .map_err(|e| e.to_string())?
+        }
+    };
+
+    let destino_cover = library_manager.raiz().join(destino.caminho_relativo.as_str()).join("cover.jpg");
+    for orig_id_str in obras_ids {
+        if orig_id_str == destino.id.to_string() {
+            continue;
+        }
+        let orig_id = ObraId::from_string(orig_id_str);
+        if let Ok(Some(orig_obra)) = db.buscar_obra_por_id(orig_id).await {
+            if !destino_cover.exists() {
+                let orig_cover = library_manager
+                    .raiz()
+                    .join(orig_obra.caminho_relativo.as_str())
+                    .join("cover.jpg");
+                if orig_cover.is_file() {
+                    if let Some(pai) = destino_cover.parent() {
+                        let _ = std::fs::create_dir_all(pai);
+                    }
+                    let _ = std::fs::copy(&orig_cover, &destino_cover);
+                }
+            }
+        }
+        db.mover_conteudo_obra(orig_id, destino.id)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(destino)
 }
 
 /// Exclui uma obra inteira da biblioteca (banco e pasta local) e registra no log de exclusões.

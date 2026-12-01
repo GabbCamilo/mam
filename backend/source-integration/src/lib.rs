@@ -348,6 +348,8 @@ impl SourceIntegrationManager {
             op.cancelada = true;
             op.pausada = false;
             op.estado = "cancelado".to_string();
+            op.cancel_flag
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             op.capitulos_gravados.clone()
         };
         // Sempre executa rollback imediatamente para garantir limpeza tanto se pausada quanto ativa
@@ -368,6 +370,8 @@ impl SourceIntegrationManager {
                 op.cancelada = true;
                 op.pausada = false;
                 op.estado = "cancelado".to_string();
+                op.cancel_flag
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 let grav = std::mem::take(&mut op.capitulos_gravados);
                 (grav, op.obra_id_criada.clone(), op.obra_nova, op.obra_titulo.clone())
             } else {
@@ -412,6 +416,17 @@ impl SourceIntegrationManager {
     pub async fn listar_operacoes(&self) -> Vec<StatusOperacao> {
         let operacoes = self.operacoes.read().await;
         operacoes.values().map(|o| o.status()).collect()
+    }
+
+    /// Remove da memória operações já concluídas ou canceladas, preservando as ativas e pausadas.
+    pub async fn limpar_operacoes_finalizadas(&self) -> usize {
+        let mut operacoes = self.operacoes.write().await;
+        let antes = operacoes.len();
+        operacoes.retain(|_, op| {
+            let st = op.status();
+            !op.cancelada && !st.concluida
+        });
+        antes.saturating_sub(operacoes.len())
     }
 
     /// Executa o arquivamento de um capítulo (atualiza progresso).
@@ -568,12 +583,32 @@ impl SourceIntegrationManager {
                         }
                     }
                 });
+                let cancel_flag = {
+                    let operacoes = self.operacoes.read().await;
+                    operacoes
+                        .get(id_operacao)
+                        .map(|o| o.cancel_flag.clone())
+                        .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
+                };
                 let res_dl = extractors::RegistroExtratores::padrao()
-                    .baixar_capitulo_cbz_por_url_com_progresso(&cap.capitulo_id_fonte, move |d, t| {
-                        let _ = tx_prog.send((d, t));
-                    })
+                    .baixar_capitulo_cbz_por_url_controlado(
+                        &cap.capitulo_id_fonte,
+                        Some(cancel_flag.as_ref()),
+                        move |d, t| {
+                            let _ = tx_prog.send((d, t));
+                        },
+                    )
                     .await;
                 let _ = prog_task.await;
+                let cancelado_no_meio = {
+                    let operacoes = self.operacoes.read().await;
+                    operacoes.get(id_operacao).map(|o| o.cancelada).unwrap_or(true)
+                };
+                if cancelado_no_meio {
+                    self.executar_rollback_operacao(id_operacao, raiz_biblioteca)
+                        .await;
+                    return Ok(());
+                }
                 match res_dl {
                     Ok(b) => b,
                     Err(err) => {
@@ -1136,6 +1171,11 @@ mod tests {
         assert!(!base.join("Manga/Obra Pausa/PT/Capitulo_0001.cbz").exists());
         assert!(!base.join("Manga/Obra Pausa/PT/Capitulo_0002.cbz").exists());
         assert!(db.buscar_obra_por_titulo("Obra Pausa").await.unwrap().is_none());
+
+        // 5. Limpeza de operações finalizadas deve remover a operação cancelada da memória
+        let removidas = sm_novo.limpar_operacoes_finalizadas().await;
+        assert_eq!(removidas, 1);
+        assert!(sm_novo.listar_operacoes().await.is_empty());
 
         let _ = std::fs::remove_dir_all(&base);
     }

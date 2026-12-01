@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "MAM — Manga Archive Manager Bridge",
+  "version": "1.0.0",
+  "description": "Envia páginas, capítulos e imagens autenticadas do navegador diretamente para o Manga Archive Manager (MAM) local.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Enviar para o MAM",
+    "default_popup": "popup.html"
+  }
+}

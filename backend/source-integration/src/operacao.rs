@@ -33,6 +33,9 @@ pub struct OperacaoArquivamento {
     /// Progresso fracionário (0.0..0.99) das páginas do capítulo atualmente em download.
     #[serde(default)]
     pub progresso_capitulo_atual: f32,
+    /// Sinalizador cooperativo em memória para abortar downloads de páginas imediatamente ao cancelar.
+    #[serde(skip)]
+    pub cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn estado_padrao() -> String {
@@ -107,6 +110,7 @@ impl OperacaoArquivamento {
             obra_nova: false,
             capitulos_gravados: Vec::new(),
             progresso_capitulo_atual: 0.0,
+            cancel_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -180,6 +184,7 @@ impl Default for OperacaoArquivamento {
             obra_nova: false,
             capitulos_gravados: Vec::new(),
             progresso_capitulo_atual: 0.0,
+            cancel_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 }

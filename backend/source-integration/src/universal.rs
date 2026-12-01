@@ -18,6 +18,8 @@ pub struct RotaCorrelacionada {
     pub origem_correlacao: String,
     pub padroes_url: Vec<String>,
     pub seletores_imagem: Vec<String>,
+    #[serde(default)]
+    pub seletor_link: Option<String>,
 }
 
 pub struct ConectorUniversal;
@@ -92,6 +94,19 @@ impl ConectorUniversal {
             }
         }
 
+        let seletor_link = conector_match
+            .as_ref()
+            .and_then(|c| c.seletor_link.clone())
+            .or_else(|| {
+                GerenciadorMemoriaIA::padroes_ranqueados(
+                    raiz_biblioteca,
+                    TipoPadraoMemoria::SeletorLink,
+                    1,
+                )
+                .into_iter()
+                .next()
+            });
+
         match conector_match {
             Some(c) => RotaCorrelacionada {
                 conector_id: c.id,
@@ -99,6 +114,7 @@ impl ConectorUniversal {
                 origem_correlacao: "dominio-registrado".to_string(),
                 padroes_url,
                 seletores_imagem,
+                seletor_link,
             },
             None if !padroes_url.is_empty() => RotaCorrelacionada {
                 conector_id: "universal-memoria".to_string(),
@@ -106,6 +122,7 @@ impl ConectorUniversal {
                 origem_correlacao: "memoria-progressiva".to_string(),
                 padroes_url,
                 seletores_imagem,
+                seletor_link,
             },
             None => RotaCorrelacionada {
                 conector_id: "universal-heuristica".to_string(),
@@ -113,6 +130,7 @@ impl ConectorUniversal {
                 origem_correlacao: "ai-engine".to_string(),
                 padroes_url: GerenciadorConectores::padroes_capitulo_ativos(raiz_biblioteca),
                 seletores_imagem,
+                seletor_link,
             },
         }
     }
@@ -145,6 +163,17 @@ mod tests {
             ConectorUniversal::correlacionar_link("https://desconhecido.xyz/obra/1", Some(&base));
         assert_eq!(rota_inedita.origem_correlacao, "memoria-progressiva");
         assert!(rota_inedita.padroes_url.contains(&"/leitura/{num}".to_string()));
+
+        for (url, esperado_id) in [
+            ("https://www.nexusmangas.com/obra/tensei-shitara-slime-datta-ken", "nexusmangas"),
+            ("https://mangadex.org/title/abc", "mangadex"),
+            ("https://mangalivre.to/manga/exemplo", "mangalivre"),
+            ("https://weebcentral.com/series/01J/Kobato", "weebcentral"),
+        ] {
+            let rota = ConectorUniversal::correlacionar_link(url, Some(&base));
+            assert_eq!(rota.conector_id, esperado_id);
+            assert_eq!(rota.origem_correlacao, "dominio-registrado");
+        }
 
         let _ = std::fs::remove_dir_all(&base);
     }

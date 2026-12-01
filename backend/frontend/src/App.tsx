@@ -81,6 +81,11 @@ function App() {
   const [raizBiblioteca, setRaizBiblioteca] = useState<string>('')
   const [obrasResumo, setObrasResumo] = useState<ObraResumo[]>([])
   const [buscaObra, setBuscaObra] = useState('')
+  const [modoSelecaoBiblioteca, setModoSelecaoBiblioteca] = useState(false)
+  const [obrasSelecionadasLote, setObrasSelecionadasLote] = useState<string[]>([])
+  const [modalAgruparAberto, setModalAgruparAberto] = useState(false)
+  const [agruparDestinoId, setAgruparDestinoId] = useState('')
+  const [agruparNovoTitulo, setAgruparNovoTitulo] = useState('')
   const [ordemBiblioteca, setOrdemBiblioteca] = useState<OrdemBiblioteca>('nome-asc')
   const [buscaCapitulo, setBuscaCapitulo] = useState('')
   const [filtroIdiomaBiblioteca, setFiltroIdiomaBiblioteca] = useState<string>('TODOS')
@@ -144,6 +149,7 @@ function App() {
   const [opcoesAvancadasImportacao, setOpcoesAvancadasImportacao] = useState(false)
   const [importandoLink, setImportandoLink] = useState(false)
   const [modalInfoImportacaoAberto, setModalInfoImportacaoAberto] = useState(false)
+  const [bridgeInfo, setBridgeInfo] = useState<{ porta: number; token: string; url_base: string } | null>(null)
   const [modalConfirmacao, setModalConfirmacao] = useState<ConfirmModalData | null>(null)
   const [conectoresCatalogo, setConectoresCatalogo] = useState<CatalogoConectores | null>(null)
   const [conectorBuscaAtivo, setConectorBuscaAtivo] = useState('universal')
@@ -517,6 +523,65 @@ function App() {
     })
   }
 
+  function alternarSelecaoObraLote(obraId: string) {
+    setObrasSelecionadasLote((prev) =>
+      prev.includes(obraId) ? prev.filter((id) => id !== obraId) : [...prev, obraId],
+    )
+  }
+
+  function handleExcluirObrasSelecionadasLote() {
+    if (obrasSelecionadasLote.length === 0) return
+    const qtd = obrasSelecionadasLote.length
+    setModalConfirmacao({
+      titulo: tx('Excluir Obras Selecionadas', 'Delete Selected Series'),
+      mensagem: tx(
+        `Excluir ${qtd} obra(s) selecionada(s) da biblioteca e seus arquivos locais (.cbz)?`,
+        `Delete ${qtd} selected series from the library and their local files (.cbz)?`,
+      ),
+      textoConfirmar: tx('Confirmar Exclusão', 'Confirm Delete'),
+      perigo: true,
+      onConfirm: async () => {
+        try {
+          for (const oid of obrasSelecionadasLote) {
+            await mamApi.excluirObra(oid, true)
+            if (detalhes?.obra.id === oid) {
+              setDetalhes(null)
+              setCapaBiblioteca(null)
+            }
+          }
+          setObrasSelecionadasLote([])
+          setModoSelecaoBiblioteca(false)
+          await carregarObras()
+          setMensagem(tx(`${qtd} obra(s) excluída(s) com sucesso.`, `${qtd} series deleted successfully.`))
+        } catch (err) {
+          setMensagem(`Erro ao excluir obras: ${String(err)}`)
+        }
+      },
+    })
+  }
+
+  async function handleConfirmarAgrupamento(e: React.FormEvent) {
+    e.preventDefault()
+    if (obrasSelecionadasLote.length < 2) return
+    try {
+      const destino = await mamApi.agruparObras(
+        obrasSelecionadasLote,
+        agruparNovoTitulo,
+        agruparDestinoId || null,
+      )
+      setModalAgruparAberto(false)
+      setAgruparDestinoId('')
+      setAgruparNovoTitulo('')
+      setObrasSelecionadasLote([])
+      setModoSelecaoBiblioteca(false)
+      await carregarObras()
+      await handleSelecionarObra(destino.id)
+      setMensagem(tx(`Obras agrupadas em "${destino.titulo}".`, `Series grouped into "${destino.titulo}".`))
+    } catch (err) {
+      setMensagem(`Erro ao agrupar obras: ${String(err)}`)
+    }
+  }
+
   async function handleLimparLog() {
     const tipo =
       subAbaLogs === 'downloads'
@@ -533,7 +598,9 @@ function App() {
         try {
           await mamApi.limparHistoricoLogs(tipo)
           if (subAbaLogs === 'downloads') {
-            setOperacoesDownload([])
+            await mamApi.sourceLimparOperacoesFinalizadas()
+            const ops = await mamApi.sourceListarOperacoes()
+            setOperacoesDownload(ops)
           }
           await carregarObras()
           setMensagem('Log limpo com sucesso.')
@@ -1197,6 +1264,16 @@ function App() {
               </div>
               <div className="mam-toolbar-row">
                 <button
+                  type="button"
+                  className={`mam-btn ${modoSelecaoBiblioteca ? 'mam-btn-active' : ''}`}
+                  onClick={() => {
+                    setModoSelecaoBiblioteca((v) => !v)
+                    setObrasSelecionadasLote([])
+                  }}
+                >
+                  ☑ {modoSelecaoBiblioteca ? tx('Cancelar Seleção', 'Cancel Selection') : tx('Selecionar Vários', 'Multi-Select')}
+                </button>
+                <button
                   className="mam-btn"
                   onClick={() => setModalImportarLocalAberto(true)}
                 >
@@ -1207,6 +1284,53 @@ function App() {
                 </button>
               </div>
             </div>
+
+            {modoSelecaoBiblioteca && (
+              <div className="mam-panel">
+                <div className="mam-toolbar-row" style={{ justifyContent: 'space-between' }}>
+                  <strong>
+                    {obrasSelecionadasLote.length} {tx('obra(s) selecionada(s)', 'series selected')}
+                  </strong>
+                  <div className="mam-toolbar-row">
+                    <button
+                      type="button"
+                      className="mam-btn"
+                      onClick={() =>
+                        setObrasSelecionadasLote(
+                          obrasSelecionadasLote.length === obrasFiltradas.length
+                            ? []
+                            : obrasFiltradas.map((o) => o.obra.id),
+                        )
+                      }
+                    >
+                      {obrasSelecionadasLote.length === obrasFiltradas.length && obrasFiltradas.length > 0
+                        ? tx('Desmarcar Todas', 'Unselect All')
+                        : tx('Selecionar Todas', 'Select All')}
+                    </button>
+                    <button
+                      type="button"
+                      className="mam-btn mam-btn-primary"
+                      disabled={obrasSelecionadasLote.length < 2}
+                      onClick={() => {
+                        setAgruparDestinoId(obrasSelecionadasLote[0] ?? '')
+                        setAgruparNovoTitulo('')
+                        setModalAgruparAberto(true)
+                      }}
+                    >
+                      📚 {tx('Agrupar Selecionados', 'Group Selected')} ({obrasSelecionadasLote.length})
+                    </button>
+                    <button
+                      type="button"
+                      className="mam-btn mam-btn-danger"
+                      disabled={obrasSelecionadasLote.length === 0}
+                      onClick={handleExcluirObrasSelecionadasLote}
+                    >
+                      🗑 {tx('Excluir Selecionados', 'Delete Selected')} ({obrasSelecionadasLote.length})
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             <form onSubmit={handleCriarObra} className="mam-panel">
               <div className="mam-toolbar-row">
@@ -1225,6 +1349,114 @@ function App() {
               </div>
             </form>
 
+            {!detalhes ? (
+              <section className="mam-panel" style={{ gap: '0.9rem' }}>
+                <div className="mam-toolbar-row">
+                  <input
+                    className="mam-input mam-search-input"
+                    placeholder={tx('🔍 Buscar obra na biblioteca...', '🔍 Search series in library...')}
+                    value={buscaObra}
+                    onChange={(e) => setBuscaObra(e.target.value)}
+                  />
+                  <select
+                    className="mam-select"
+                    value={ordemBiblioteca}
+                    onChange={(e) => setOrdemBiblioteca(e.target.value as OrdemBiblioteca)}
+                  >
+                    <option value="nome-asc">{tx('Ordenar: A/Z', 'Sort: A/Z')}</option>
+                    <option value="nome-desc">{tx('Ordenar: Z/A', 'Sort: Z/A')}</option>
+                    <option value="recente">{tx('Ordenar: Mais recente', 'Sort: Newest')}</option>
+                    <option value="antigo">{tx('Ordenar: Mais antigo', 'Sort: Oldest')}</option>
+                  </select>
+                </div>
+
+                {obrasFiltradas.length === 0 ? (
+                  <p className="mam-section-desc">{tx('Nenhuma obra encontrada.', 'No series found.')}</p>
+                ) : (
+                  <div className="mam-library-grid">
+                    {obrasFiltradas.map((item) => {
+                      const selecionadaLote = obrasSelecionadasLote.includes(item.obra.id)
+                      return (
+                      <div
+                        key={item.obra.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() =>
+                          modoSelecaoBiblioteca
+                            ? alternarSelecaoObraLote(item.obra.id)
+                            : handleSelecionarObra(item.obra.id)
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            if (modoSelecaoBiblioteca) {
+                              alternarSelecaoObraLote(item.obra.id)
+                            } else {
+                              handleSelecionarObra(item.obra.id)
+                            }
+                          }
+                        }}
+                        className="mam-library-card"
+                        style={
+                          selecionadaLote
+                            ? { borderColor: 'var(--accent)', background: 'var(--accent-soft)' }
+                            : undefined
+                        }
+                      >
+                        <div className="mam-library-card-cover" style={{ position: 'relative' }}>
+                          {modoSelecaoBiblioteca && (
+                            <input
+                              type="checkbox"
+                              checked={selecionadaLote}
+                              onChange={() => alternarSelecaoObraLote(item.obra.id)}
+                              onClick={(e) => e.stopPropagation()}
+                              style={{
+                                position: 'absolute',
+                                top: 8,
+                                left: 8,
+                                width: 18,
+                                height: 18,
+                                accentColor: 'var(--accent)',
+                                cursor: 'pointer',
+                              }}
+                            />
+                          )}
+                          {item.capa_data_url ? (
+                            <img src={item.capa_data_url} alt={item.obra.titulo} loading="lazy" />
+                          ) : (
+                            <span>{tx('Sem capa', 'No cover')}</span>
+                          )}
+                        </div>
+                        <div className="mam-library-card-title" title={item.obra.titulo}>
+                          {item.obra.titulo}
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '0.4rem',
+                            marginTop: 'auto',
+                          }}
+                        >
+                          <span
+                            className="mam-brand-sub"
+                            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                            title={formatarOrigemFonte(item.obra.origem, tx)}
+                          >
+                            {formatarOrigemFonte(item.obra.origem, tx)}
+                          </span>
+                          <span className="mam-pill-badge">
+                            {item.total_capitulos} {tx('cap(s)', 'ch(s)')}
+                          </span>
+                        </div>
+                      </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+            ) : (
             <div className="mam-grid-2">
               <section className="mam-panel">
                 <input
@@ -1247,14 +1479,28 @@ function App() {
                 {obrasFiltradas.length === 0 ? (
                   <p className="mam-section-desc">{tx('Nenhuma obra encontrada.', 'No series found.')}</p>
                 ) : (
-                  obrasFiltradas.map((item) => (
+                  obrasFiltradas.map((item) => {
+                    const selecionadaLote = obrasSelecionadasLote.includes(item.obra.id)
+                    return (
                     <div
                       key={item.obra.id}
-                      onClick={() => handleSelecionarObra(item.obra.id)}
-                      className={`mam-row-card ${detalhes?.obra.id === item.obra.id ? 'mam-row-card-active' : ''}`}
+                      onClick={() =>
+                        modoSelecaoBiblioteca
+                          ? alternarSelecaoObraLote(item.obra.id)
+                          : handleSelecionarObra(item.obra.id)
+                      }
+                      className={`mam-row-card ${(modoSelecaoBiblioteca ? selecionadaLote : detalhes?.obra.id === item.obra.id) ? 'mam-row-card-active' : ''}`}
                       style={{ flexWrap: 'nowrap', gap: '0.6rem' }}
                     >
                       <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'center', minWidth: 0, flex: 1 }}>
+                        {modoSelecaoBiblioteca && (
+                          <input
+                            type="checkbox"
+                            checked={selecionadaLote}
+                            onChange={() => alternarSelecaoObraLote(item.obra.id)}
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        )}
                         {item.capa_data_url && (
                           <img
                             src={item.capa_data_url}
@@ -1280,7 +1526,8 @@ function App() {
                         </span>
                       </div>
                     </div>
-                  ))
+                    )
+                  })
                 )}
               </section>
 
@@ -1295,7 +1542,8 @@ function App() {
                         marginBottom: '1rem',
                       }}
                     >
-                      <div style={{ display: 'flex', gap: '0.85rem', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
+                      <div style={{ display: 'flex', gap: '0.85rem', alignItems: 'center', minWidth: 0, flex: 1 }}>
                         {capaDestaqueBiblioteca && (
                           <img
                             src={capaDestaqueBiblioteca}
@@ -1316,6 +1564,18 @@ function App() {
                             {tx('Fonte:', 'Source:')} {formatarOrigemFonte(detalhes.obra.origem, tx)} • {detalhes.obra.caminho_relativo}
                           </p>
                         </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="mam-btn"
+                        style={{ flexShrink: 0 }}
+                        onClick={() => {
+                          setDetalhes(null)
+                          setCapaBiblioteca(null)
+                        }}
+                      >
+                        ← {tx('Ver Todas (Grid)', 'View All (Grid)')}
+                      </button>
                       </div>
 
                       <div className="mam-toolbar-row" style={{ flexWrap: 'wrap' }}>
@@ -1763,6 +2023,7 @@ function App() {
                 )}
               </section>
             </div>
+            )}
           </>
         )}
 
@@ -1806,7 +2067,15 @@ function App() {
                   type="button"
                   className="mam-btn"
                   title={tx('Como usar o Importar por Link, conectores ativos e atualização segura', 'How to use Import by Link, active connectors, and safe updates')}
-                  onClick={() => setModalInfoImportacaoAberto(true)}
+                  onClick={async () => {
+                    setModalInfoImportacaoAberto(true)
+                    try {
+                      const b = await mamApi.bridgeObterInfo()
+                      setBridgeInfo(b)
+                    } catch {
+                      // ignora fora do Tauri
+                    }
+                  }}
                 >
                   ⓘ {tx('Guia / Conectores', 'Guide / Connectors')}
                 </button>
@@ -2386,7 +2655,9 @@ function App() {
                           >
                             {grupo.itens.length === 0 ? (
                               <p className="mam-section-desc">
-                                Aguardando conclusão do primeiro capítulo deste conjunto...
+                                {grupo.cancelada
+                                  ? 'Operação cancelada e capítulos removidos.'
+                                  : 'Aguardando conclusão do primeiro capítulo deste conjunto...'}
                               </p>
                             ) : (
                               grupo.itens.map((item) => (
@@ -2698,6 +2969,72 @@ function App() {
       {/* Modal de confirmação estilizado (substitui notificações nativas do WebView) */}
       <ConfirmModal modal={modalConfirmacao} onClose={() => setModalConfirmacao(null)} />
 
+      {/* Modal de Agrupamento / Mesclagem de Obras Selecionadas */}
+      {modalAgruparAberto && (
+        <div className="mam-modal-backdrop" onClick={() => setModalAgruparAberto(false)}>
+          <form
+            className="mam-modal"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleConfirmarAgrupamento}
+          >
+            <div className="mam-modal-header">
+              <strong>📚 {tx('Agrupar Obras Selecionadas', 'Group Selected Series')}</strong>
+              <button
+                type="button"
+                className="mam-btn"
+                onClick={() => setModalAgruparAberto(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <p className="mam-section-desc" style={{ margin: 0 }}>
+              {tx(
+                `Unir todos os capítulos e volumes das ${obrasSelecionadasLote.length} obras selecionadas em uma única biblioteca/obra:`,
+                `Merge all chapters and volumes from the ${obrasSelecionadasLote.length} selected series into one series:`,
+              )}
+            </p>
+            <label className="mam-section-desc" style={{ margin: 0 }}>
+              {tx('Obra destino existente (ou deixe em "Criar nova" abaixo):', 'Existing target series (or choose "Create new" below):')}
+            </label>
+            <select
+              className="mam-select"
+              value={agruparDestinoId}
+              onChange={(e) => setAgruparDestinoId(e.target.value)}
+            >
+              <option value="">-- {tx('Criar novo agrupamento / pasta', 'Create new group / folder')} --</option>
+              {obrasResumo
+                .filter((item) => obrasSelecionadasLote.includes(item.obra.id))
+                .map((item) => (
+                  <option key={item.obra.id} value={item.obra.id}>
+                    {item.obra.titulo} ({item.total_capitulos} cap.)
+                  </option>
+                ))}
+            </select>
+            {!agruparDestinoId && (
+              <input
+                className="mam-input"
+                placeholder={tx('Nome do novo agrupamento (ex.: Medaka Box)', 'New group name (e.g. Medaka Box)')}
+                value={agruparNovoTitulo}
+                onChange={(e) => setAgruparNovoTitulo(e.target.value)}
+                required
+              />
+            )}
+            <div className="mam-toolbar-row" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="mam-btn"
+                onClick={() => setModalAgruparAberto(false)}
+              >
+                {tx('Cancelar', 'Cancel')}
+              </button>
+              <button type="submit" className="mam-btn mam-btn-primary">
+                ✓ {tx('Confirmar Agrupamento', 'Confirm Grouping')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Modal informativo de Como Usar o Importar por Link e Sites Suportados */}
       {modalInfoImportacaoAberto && (
         <div
@@ -2807,6 +3144,63 @@ function App() {
                     </button>
                   )}
                 </div>
+              </div>
+
+              <div
+                style={{
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: 10,
+                  padding: '0.75rem',
+                  background: 'rgba(15, 23, 42, 0.35)',
+                  display: 'grid',
+                  gap: '0.45rem',
+                }}
+              >
+                <strong>🧩 {tx('Extensão Web (Chrome / Edge / Firefox)', 'Web Extension (Chrome / Edge / Firefox)')}</strong>
+                <p className="mam-section-desc" style={{ margin: 0 }}>
+                  {tx(
+                    'Carregue a pasta extension/ do repositório em modo desenvolvedor no navegador para enviar páginas, capítulos e imagens direto para o MAM quando houver Cloudflare ou login.',
+                    'Load the repository extension/ folder unpacked in your browser to send series pages, chapters, and images directly to MAM when Cloudflare or login blocks direct import.',
+                  )}
+                </p>
+                {bridgeInfo ? (
+                  <div style={{ display: 'grid', gap: '0.4rem', fontSize: '0.82rem' }}>
+                    <div>
+                      <strong>URL Local:</strong> <code>{bridgeInfo.url_base}</code>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <strong>Token:</strong>
+                      <code>
+                        {bridgeInfo.token.slice(0, 6)}••••••{bridgeInfo.token.slice(-4)}
+                      </code>
+                      <button
+                        type="button"
+                        className="mam-btn"
+                        onClick={async () => {
+                          await navigator.clipboard?.writeText(bridgeInfo.token)
+                          setMensagem(tx('Token da Extensão Web copiado!', 'Web Extension token copied!'))
+                        }}
+                      >
+                        📋 {tx('Copiar Token', 'Copy Token')}
+                      </button>
+                      <button
+                        type="button"
+                        className="mam-btn"
+                        onClick={async () => {
+                          const novo = await mamApi.bridgeRotacionarToken()
+                          setBridgeInfo(novo)
+                          setMensagem(tx('Novo token gerado para a Extensão Web.', 'New token generated for the Web Extension.'))
+                        }}
+                      >
+                        🔑 {tx('Novo Token', 'Rotate Token')}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <span className="mam-brand-sub">
+                    {tx('Ponte local disponível ao executar o aplicativo desktop.', 'Local bridge available when running the desktop app.')}
+                  </span>
+                )}
               </div>
             </div>
             <div className="mam-toolbar-row" style={{ justifyContent: 'flex-end' }}>
@@ -3021,11 +3415,11 @@ function App() {
               </>
             ) : (
               <>
-                <div style={{ display: 'grid', gap: '0.45rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.45rem', minWidth: 0 }}>
                   <span className="mam-section-desc" style={{ margin: 0 }}>
                     Destino do capítulo único:
                   </span>
-                  <div className="mam-segmented" style={{ alignSelf: 'flex-start' }}>
+                  <div className="mam-segmented" style={{ alignSelf: 'flex-start', maxWidth: '100%', flexWrap: 'wrap' }}>
                     <button
                       type="button"
                       className={`mam-segmented-btn ${extDestinoModo === 'auto' ? 'active' : ''}`}

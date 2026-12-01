@@ -643,6 +643,26 @@ impl Database {
         Ok(rows.next().transpose()?)
     }
 
+    /// Move volumes e capítulos de uma obra origem para uma obra destino e remove a origem.
+    pub async fn mover_conteudo_obra(&self, origem_id: ObraId, destino_id: ObraId) -> DbResult<usize> {
+        if origem_id == destino_id {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE volumes SET obra_id = ?1 WHERE obra_id = ?2",
+            params![destino_id.to_string(), origem_id.to_string()],
+        )?;
+        let movidos = tx.execute(
+            "UPDATE capitulos SET obra_id = ?1 WHERE obra_id = ?2",
+            params![destino_id.to_string(), origem_id.to_string()],
+        )?;
+        tx.execute("DELETE FROM obras WHERE id = ?1", params![origem_id.to_string()])?;
+        tx.commit()?;
+        Ok(movidos)
+    }
+
     /// Exclui uma obra inteira do catálogo (CASCADE remove volumes e capítulos) e retorna `(titulo, caminho_relativo)`.
     pub async fn excluir_obra(&self, obra_id: ObraId) -> DbResult<Option<(String, String)>> {
         let mut conn = self.conn.lock().await;

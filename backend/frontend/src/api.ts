@@ -229,6 +229,12 @@ export interface ListagemDiretorio {
   itens: EntradaDiretorio[]
 }
 
+export interface BridgeInfo {
+  porta: number
+  token: string
+  url_base: string
+}
+
 export const mamApi = {
   healthCheck: () => invoke<string>('health_check'),
   libraryRaiz: () => invoke<string>('library_raiz'),
@@ -323,6 +329,13 @@ export const mamApi = {
     invoke<void>('source_retomar_operacao', { idOperacao }),
   sourceCancelarOperacao: (idOperacao: string) =>
     invoke<void>('source_cancelar_operacao', { idOperacao }),
+
+  sourceLimparOperacoesFinalizadas: () =>
+    invoke<number>('source_limpar_operacoes_finalizadas'),
+
+  bridgeObterInfo: () => invoke<BridgeInfo>('bridge_obter_info'),
+
+  bridgeRotacionarToken: () => invoke<BridgeInfo>('bridge_rotacionar_token'),
   aiListarResultadosCapitulo: (capituloId: string) =>
     invoke<ResultadoIA[]>('ai_listar_resultados_capitulo', { capituloId }),
   aiRevisarResultado: (resultadoId: string, resultadoJsonRevisado: string) =>
@@ -398,6 +411,17 @@ export const mamApi = {
     invoke<void>('library_excluir_capitulo', { capituloId, removerArquivo }),
   excluirObra: (obraId: string, removerArquivos: boolean) =>
     invoke<void>('library_excluir_obra', { obraId, removerArquivos }),
+
+  agruparObras: (
+    obrasIds: string[],
+    tituloDestino: string,
+    obraDestinoId?: string | null,
+  ) =>
+    invoke<Obra>('library_agrupar_obras', {
+      obrasIds,
+      tituloDestino,
+      obraDestinoId: obraDestinoId ?? null,
+    }),
   criarVolumeComCapitulos: (
     obraId: string,
     numero: number,
