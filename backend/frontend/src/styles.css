@@ -383,6 +383,35 @@ button {
   background: var(--bg-card-hover);
 }
 
+.mam-library-card-group {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
+}
+
+.mam-library-card-group::before,
+.mam-library-card-group::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  pointer-events: none;
+}
+
+.mam-library-card-group::before {
+  transform: translate(5px, 5px);
+  z-index: -1;
+  opacity: 0.85;
+}
+
+.mam-library-card-group::after {
+  transform: translate(9px, 9px);
+  z-index: -2;
+  opacity: 0.55;
+}
+
 .mam-library-card-cover {
   width: 100%;
   aspect-ratio: 3 / 4;

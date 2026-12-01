@@ -1264,16 +1264,6 @@ function App() {
               </div>
               <div className="mam-toolbar-row">
                 <button
-                  type="button"
-                  className={`mam-btn ${modoSelecaoBiblioteca ? 'mam-btn-active' : ''}`}
-                  onClick={() => {
-                    setModoSelecaoBiblioteca((v) => !v)
-                    setObrasSelecionadasLote([])
-                  }}
-                >
-                  ☑ {modoSelecaoBiblioteca ? tx('Cancelar Seleção', 'Cancel Selection') : tx('Selecionar Vários', 'Multi-Select')}
-                </button>
-                <button
                   className="mam-btn"
                   onClick={() => setModalImportarLocalAberto(true)}
                 >
@@ -1370,12 +1360,26 @@ function App() {
                   </select>
                 </div>
 
+                <div className="mam-toolbar-row">
+                  <button
+                    type="button"
+                    className={`mam-btn ${modoSelecaoBiblioteca ? 'mam-btn-active' : ''}`}
+                    onClick={() => {
+                      setModoSelecaoBiblioteca((v) => !v)
+                      setObrasSelecionadasLote([])
+                    }}
+                  >
+                    ☑ {modoSelecaoBiblioteca ? tx('Cancelar Seleção', 'Cancel Selection') : tx('Selecionar Vários', 'Multi-Select')}
+                  </button>
+                </div>
+
                 {obrasFiltradas.length === 0 ? (
                   <p className="mam-section-desc">{tx('Nenhuma obra encontrada.', 'No series found.')}</p>
                 ) : (
                   <div className="mam-library-grid">
                     {obrasFiltradas.map((item) => {
                       const selecionadaLote = obrasSelecionadasLote.includes(item.obra.id)
+                      const ehGrupo = item.obra.origem === 'agrupamento'
                       return (
                       <div
                         key={item.obra.id}
@@ -1396,7 +1400,7 @@ function App() {
                             }
                           }
                         }}
-                        className="mam-library-card"
+                        className={`mam-library-card ${ehGrupo ? 'mam-library-card-group' : ''}`}
                         style={
                           selecionadaLote
                             ? { borderColor: 'var(--accent)', background: 'var(--accent-soft)' }
@@ -1404,6 +1408,20 @@ function App() {
                         }
                       >
                         <div className="mam-library-card-cover" style={{ position: 'relative' }}>
+                          {ehGrupo && (
+                            <span
+                              className="mam-pill-badge"
+                              style={{
+                                position: 'absolute',
+                                top: 8,
+                                right: 8,
+                                background: 'rgba(15, 23, 42, 0.85)',
+                                backdropFilter: 'blur(6px)',
+                              }}
+                            >
+                              📚 {tx('Grupo', 'Group')}
+                            </span>
+                          )}
                           {modoSelecaoBiblioteca && (
                             <input
                               type="checkbox"
@@ -1475,6 +1493,17 @@ function App() {
                   <option value="recente">{tx('Ordenar: Mais recente', 'Sort: Newest')}</option>
                   <option value="antigo">{tx('Ordenar: Mais antigo', 'Sort: Oldest')}</option>
                 </select>
+                <button
+                  type="button"
+                  className={`mam-btn ${modoSelecaoBiblioteca ? 'mam-btn-active' : ''}`}
+                  style={{ width: '100%' }}
+                  onClick={() => {
+                    setModoSelecaoBiblioteca((v) => !v)
+                    setObrasSelecionadasLote([])
+                  }}
+                >
+                  ☑ {modoSelecaoBiblioteca ? tx('Cancelar Seleção', 'Cancel Selection') : tx('Selecionar Vários', 'Multi-Select')}
+                </button>
 
                 {obrasFiltradas.length === 0 ? (
                   <p className="mam-section-desc">{tx('Nenhuma obra encontrada.', 'No series found.')}</p>
@@ -1704,7 +1733,9 @@ function App() {
                                     }}
                                   >
                                     <span className="mam-pill-badge">
-                                      📁 {grupo.idioma ?? 'Sem idioma'} • {grupo.chave}
+                                      {detalhes.obra.origem === 'agrupamento'
+                                        ? `📚 ${grupo.chave.replace(/^Manga\//, '')}${grupo.idioma ? ` • ${grupo.idioma}` : ''}`
+                                        : `📁 ${grupo.idioma ?? 'Sem idioma'} • ${grupo.chave}`}
                                     </span>
                                     <span className="mam-brand-sub">
                                       {grupo.capitulos.length} capítulo(s)
