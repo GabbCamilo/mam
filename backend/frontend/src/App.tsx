@@ -92,6 +92,7 @@ function App() {
   const [ordemCaps, setOrdemCaps] = useState<'desc' | 'asc'>('desc')
   const [detalhes, setDetalhes] = useState<DetalhesObra | null>(null)
   const [capaBiblioteca, setCapaBiblioteca] = useState<PaginaExtraida | null>(null)
+  const [capasSubGrupos, setCapasSubGrupos] = useState<Record<string, string>>({})
   const [capitulosLidos, setCapitulosLidos] = useState<string[]>([])
   const [capituloAtivo, setCapituloAtivo] = useState<Capitulo | null>(null)
   const [paginaInicialAtiva, setPaginaInicialAtiva] = useState<number | null>(null)
@@ -383,6 +384,30 @@ function App() {
       const d = await mamApi.obterDetalhesObra(obraId)
       setDetalhes(d)
       setCapituloAtivo(null)
+      setCapasSubGrupos({})
+      const todosCaps = [...d.volumes.flatMap((v) => v.capitulos), ...d.capitulos_avulsos]
+      const primeiroPorDir = new Map<string, Capitulo>()
+      for (const c of todosCaps) {
+        const dir = obterDiretorioCapitulo(c)
+        if (!primeiroPorDir.has(dir)) primeiroPorDir.set(dir, c)
+      }
+      if (primeiroPorDir.size > 1) {
+        const entries = await Promise.all(
+          Array.from(primeiroPorDir.entries()).map(async ([dir, cap]) => {
+            try {
+              const p = await mamApi.obterPagina(cap.caminho_relativo, 0)
+              return [dir, `data:${p.mime_type};base64,${p.dados_base64}`] as const
+            } catch {
+              return null
+            }
+          }),
+        )
+        const mapa: Record<string, string> = {}
+        for (const e of entries) {
+          if (e) mapa[e[0]] = e[1]
+        }
+        setCapasSubGrupos(mapa)
+      }
       const primeiroCap = d.volumes[0]?.capitulos[0] ?? d.capitulos_avulsos[0] ?? null
       if (primeiroCap) {
         try {
@@ -1198,56 +1223,113 @@ function App() {
         </div>
       </header>
 
-      <nav className="mam-nav-bar">
-        <button
-          className="mam-btn mam-btn-primary"
-          onClick={() => {
-            handleCarregarFontes()
-            setModalImportarUrlAberto(true)
-          }}
-        >
-          + {tx('Importar URL', 'Import URL')}
-        </button>
-        <button
-          className={`mam-btn ${abaAtiva === 'biblioteca' ? 'mam-btn-active' : ''}`}
-          onClick={() => {
-            setAbaAtiva('biblioteca')
-            carregarObras()
-          }}
-        >
-          {tx('Biblioteca', 'Library')}
-        </button>
-        <button
-          className={`mam-btn ${abaAtiva === 'fontes' ? 'mam-btn-active' : ''}`}
-          onClick={() => {
-            setAbaAtiva('fontes')
-            handleCarregarFontes()
-          }}
-        >
-          {tx('Fontes & Importação', 'Sources & Import')}
-        </button>
-        <button
-          className={`mam-btn ${abaAtiva === 'downloads' ? 'mam-btn-active' : ''}`}
-          onClick={() => {
-            setAbaAtiva('downloads')
-            carregarObras()
-          }}
-        >
-          {tx('Log de Downloads', 'Download Log')} ({downloadsLog.length + operacoesDownload.filter((o) => !o.concluida && !o.cancelada).length})
-        </button>
-        <button
-          className={`mam-btn ${abaAtiva === 'transferencia' ? 'mam-btn-active' : ''}`}
-          onClick={() => setAbaAtiva('transferencia')}
-        >
-          {tx('Transferência & Sync', 'Transfer & Sync')}
-        </button>
-        <button
-          className={`mam-btn ${abaAtiva === 'ai' ? 'mam-btn-active' : ''}`}
-          onClick={() => setAbaAtiva('ai')}
-        >
-          AI Engine
-        </button>
-      </nav>
+      <div className="mam-sticky-nav-wrap">
+        <nav className="mam-nav-bar">
+          <button
+            className="mam-btn mam-btn-primary"
+            onClick={() => {
+              handleCarregarFontes()
+              setModalImportarUrlAberto(true)
+            }}
+          >
+            + {tx('Importar URL', 'Import URL')}
+          </button>
+          <button
+            className={`mam-btn ${abaAtiva === 'biblioteca' ? 'mam-btn-active' : ''}`}
+            onClick={() => {
+              setAbaAtiva('biblioteca')
+              carregarObras()
+            }}
+          >
+            {tx('Biblioteca', 'Library')}
+          </button>
+          <button
+            className={`mam-btn ${abaAtiva === 'fontes' ? 'mam-btn-active' : ''}`}
+            onClick={() => {
+              setAbaAtiva('fontes')
+              handleCarregarFontes()
+            }}
+          >
+            {tx('Fontes & Importação', 'Sources & Import')}
+          </button>
+          <button
+            className={`mam-btn ${abaAtiva === 'downloads' ? 'mam-btn-active' : ''}`}
+            onClick={() => {
+              setAbaAtiva('downloads')
+              carregarObras()
+            }}
+          >
+            {tx('Log de Downloads', 'Download Log')} ({downloadsLog.length + operacoesDownload.filter((o) => !o.concluida && !o.cancelada).length})
+          </button>
+          <button
+            className={`mam-btn ${abaAtiva === 'transferencia' ? 'mam-btn-active' : ''}`}
+            onClick={() => setAbaAtiva('transferencia')}
+          >
+            {tx('Transferência & Sync', 'Transfer & Sync')}
+          </button>
+          <button
+            className={`mam-btn ${abaAtiva === 'ai' ? 'mam-btn-active' : ''}`}
+            onClick={() => setAbaAtiva('ai')}
+          >
+            AI Engine
+          </button>
+        </nav>
+
+        {abaAtiva === 'biblioteca' && modoSelecaoBiblioteca && (
+          <div className="mam-selection-bar">
+            <strong>
+              {obrasSelecionadasLote.length} {tx('obra(s) selecionada(s)', 'series selected')}
+            </strong>
+            <div className="mam-toolbar-row">
+              <button
+                type="button"
+                className="mam-btn"
+                onClick={() =>
+                  setObrasSelecionadasLote(
+                    obrasSelecionadasLote.length === obrasFiltradas.length
+                      ? []
+                      : obrasFiltradas.map((o) => o.obra.id),
+                  )
+                }
+              >
+                {obrasSelecionadasLote.length === obrasFiltradas.length && obrasFiltradas.length > 0
+                  ? tx('Desmarcar Todas', 'Unselect All')
+                  : tx('Selecionar Todas', 'Select All')}
+              </button>
+              <button
+                type="button"
+                className="mam-btn mam-btn-primary"
+                disabled={obrasSelecionadasLote.length < 2}
+                onClick={() => {
+                  setAgruparDestinoId(obrasSelecionadasLote[0] ?? '')
+                  setAgruparNovoTitulo('')
+                  setModalAgruparAberto(true)
+                }}
+              >
+                📚 {tx('Agrupar Selecionados', 'Group Selected')} ({obrasSelecionadasLote.length})
+              </button>
+              <button
+                type="button"
+                className="mam-btn mam-btn-danger"
+                disabled={obrasSelecionadasLote.length === 0}
+                onClick={handleExcluirObrasSelecionadasLote}
+              >
+                🗑 {tx('Excluir Selecionados', 'Delete Selected')} ({obrasSelecionadasLote.length})
+              </button>
+              <button
+                type="button"
+                className="mam-btn"
+                onClick={() => {
+                  setModoSelecaoBiblioteca(false)
+                  setObrasSelecionadasLote([])
+                }}
+              >
+                ✕ {tx('Cancelar Seleção', 'Cancel Selection')}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       <main className="mam-main">
         {abaAtiva === 'biblioteca' && (
@@ -1274,53 +1356,6 @@ function App() {
                 </button>
               </div>
             </div>
-
-            {modoSelecaoBiblioteca && (
-              <div className="mam-panel">
-                <div className="mam-toolbar-row" style={{ justifyContent: 'space-between' }}>
-                  <strong>
-                    {obrasSelecionadasLote.length} {tx('obra(s) selecionada(s)', 'series selected')}
-                  </strong>
-                  <div className="mam-toolbar-row">
-                    <button
-                      type="button"
-                      className="mam-btn"
-                      onClick={() =>
-                        setObrasSelecionadasLote(
-                          obrasSelecionadasLote.length === obrasFiltradas.length
-                            ? []
-                            : obrasFiltradas.map((o) => o.obra.id),
-                        )
-                      }
-                    >
-                      {obrasSelecionadasLote.length === obrasFiltradas.length && obrasFiltradas.length > 0
-                        ? tx('Desmarcar Todas', 'Unselect All')
-                        : tx('Selecionar Todas', 'Select All')}
-                    </button>
-                    <button
-                      type="button"
-                      className="mam-btn mam-btn-primary"
-                      disabled={obrasSelecionadasLote.length < 2}
-                      onClick={() => {
-                        setAgruparDestinoId(obrasSelecionadasLote[0] ?? '')
-                        setAgruparNovoTitulo('')
-                        setModalAgruparAberto(true)
-                      }}
-                    >
-                      📚 {tx('Agrupar Selecionados', 'Group Selected')} ({obrasSelecionadasLote.length})
-                    </button>
-                    <button
-                      type="button"
-                      className="mam-btn mam-btn-danger"
-                      disabled={obrasSelecionadasLote.length === 0}
-                      onClick={handleExcluirObrasSelecionadasLote}
-                    >
-                      🗑 {tx('Excluir Selecionados', 'Delete Selected')} ({obrasSelecionadasLote.length})
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
 
             <form onSubmit={handleCriarObra} className="mam-panel">
               <div className="mam-toolbar-row">
@@ -1439,7 +1474,12 @@ function App() {
                               }}
                             />
                           )}
-                          {item.capa_data_url ? (
+                          {ehGrupo && item.capas_grupo && item.capas_grupo.length >= 2 ? (
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', width: '100%', height: '100%', gap: 2 }}>
+                              <img src={item.capas_grupo[0]} alt={item.obra.titulo} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                              <img src={item.capas_grupo[1]} alt={item.obra.titulo} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                            </div>
+                          ) : item.capa_data_url ? (
                             <img src={item.capa_data_url} alt={item.obra.titulo} loading="lazy" />
                           ) : (
                             <span>{tx('Sem capa', 'No cover')}</span>
@@ -1730,13 +1770,30 @@ function App() {
                                       justifyContent: 'space-between',
                                       alignItems: 'center',
                                       marginBottom: '0.5rem',
+                                      gap: '0.5rem',
                                     }}
                                   >
-                                    <span className="mam-pill-badge">
-                                      {detalhes.obra.origem === 'agrupamento'
-                                        ? `📚 ${grupo.chave.replace(/^Manga\//, '')}${grupo.idioma ? ` • ${grupo.idioma}` : ''}`
-                                        : `📁 ${grupo.idioma ?? 'Sem idioma'} • ${grupo.chave}`}
-                                    </span>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+                                      {capasSubGrupos[grupo.chave] && (
+                                        <img
+                                          src={capasSubGrupos[grupo.chave]}
+                                          alt={grupo.chave}
+                                          style={{
+                                            width: 34,
+                                            height: 48,
+                                            objectFit: 'cover',
+                                            borderRadius: 6,
+                                            border: '1px solid var(--border-subtle)',
+                                            flexShrink: 0,
+                                          }}
+                                        />
+                                      )}
+                                      <span className="mam-pill-badge">
+                                        {detalhes.obra.origem === 'agrupamento'
+                                          ? `📚 ${grupo.chave.replace(/^Manga\//, '')}${grupo.idioma ? ` • ${grupo.idioma}` : ''}`
+                                          : `📁 ${grupo.idioma ?? 'Sem idioma'} • ${grupo.chave}`}
+                                      </span>
+                                    </div>
                                     <span className="mam-brand-sub">
                                       {grupo.capitulos.length} capítulo(s)
                                     </span>

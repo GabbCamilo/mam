@@ -1014,6 +1014,8 @@ pub struct ObraResumo {
     pub obra: Obra,
     pub total_capitulos: usize,
     pub capa_data_url: Option<String>,
+    #[serde(default)]
+    pub capas_grupo: Vec<String>,
 }
 
 /// Lista todas as obras da Biblioteca com total de capítulos e capa local em destaque.
@@ -1075,10 +1077,66 @@ pub async fn library_listar_obras_resumo(
         } else {
             None
         };
+        let mut capas_grupo = Vec::new();
+        if obra.origem.as_deref() == Some("agrupamento") && total_capitulos > 0 {
+            if let Ok(caps) = db.listar_capitulos_obra(obra.id).await {
+                let mut pastas_vistas = std::collections::HashSet::new();
+                let arch = ArchiveManager::nova(db.clone());
+                for cap in &caps {
+                    let rel = cap.caminho_relativo.as_str().replace('\\', "/");
+                    let pasta_obra = rel
+                        .split('/')
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !pastas_vistas.insert(pasta_obra.clone()) {
+                        continue;
+                    }
+                    let sub_cover = raiz.join(&pasta_obra).join("cover.jpg");
+                    let mut img_url: Option<String> = None;
+                    if sub_cover.is_file() {
+                        if let Some(bytes) = tokio::task::spawn_blocking({
+                            let p = sub_cover.clone();
+                            move || std::fs::read(&p).ok()
+                        })
+                        .await
+                        .unwrap_or(None)
+                        {
+                            if bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+                                || bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47])
+                            {
+                                img_url = Some(format!(
+                                    "data:image/jpeg;base64,{}",
+                                    mam_source_integration::codificar_base64(&bytes)
+                                ));
+                            }
+                        }
+                    }
+                    if img_url.is_none() {
+                        let cbz_path = raiz.join(cap.caminho_relativo.as_str());
+                        if cbz_path.is_file() {
+                            if let Ok(pag) = arch.ler_pagina(&cbz_path, 0).await {
+                                img_url = Some(format!(
+                                    "data:{};base64,{}",
+                                    pag.mime_type, pag.dados_base64
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(u) = img_url {
+                        capas_grupo.push(u);
+                        if capas_grupo.len() >= 2 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         resumos.push(ObraResumo {
             obra,
             total_capitulos,
             capa_data_url,
+            capas_grupo,
         });
     }
     Ok(resumos)

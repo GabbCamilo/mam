@@ -201,6 +201,7 @@ export interface ObraResumo {
   obra: Obra
   total_capitulos: number
   capa_data_url?: string | null
+  capas_grupo?: string[]
 }
 
 export interface DownloadLogItem {
