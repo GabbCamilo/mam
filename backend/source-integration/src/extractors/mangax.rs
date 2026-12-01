@@ -1,4 +1,4 @@
-//! Extrator modular para galerias/obras únicas do nHentai (`nhentai.net/g/<id>/`)
+//! Extrator modular para galerias/obras únicas do MangaX (`nhentai.net/g/<id>/`)
 //! utilizando a API pública oficial v2 (`/api/v2/galleries/<id>`).
 
 use async_trait::async_trait;
@@ -8,42 +8,46 @@ use crate::extractors::{EntradaImportacao, ExtratorSite, ObraExtraidaPorLink};
 use crate::{CapituloBuscaResultado, ObraBuscaResultado, SourceError};
 
 #[derive(Debug, Deserialize)]
-struct NHentaiTitle {
+struct MangaXTitle {
     pretty: Option<String>,
     english: Option<String>,
     japanese: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct NHentaiImageRef {
+struct MangaXImageRef {
     path: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct NHentaiPage {
+struct MangaXPage {
     number: usize,
     path: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct NHentaiTag {
+struct MangaXTag {
     #[serde(rename = "type")]
     kind: Option<String>,
     name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct NHentaiGalleryResp {
+struct MangaXGalleryResp {
     id: u64,
-    title: NHentaiTitle,
-    cover: Option<NHentaiImageRef>,
+    title: MangaXTitle,
+    cover: Option<MangaXImageRef>,
     #[serde(default)]
-    pages: Vec<NHentaiPage>,
+    pages: Vec<MangaXPage>,
     #[serde(default)]
-    tags: Vec<NHentaiTag>,
+    tags: Vec<MangaXTag>,
 }
 
 /// Extrai o ID numérico da galeria a partir de URLs como `https://nhentai.net/g/381205/` ou `.../g/381205/1/`.
+pub fn eh_url_colecao_suportada(url: &str) -> bool {
+    url.to_lowercase().contains("nhentai.net/")
+}
+
 pub fn extrair_gallery_id(url: &str) -> Option<String> {
     let lower = url.to_lowercase();
     let idx = lower.find("nhentai.net/g/")?;
@@ -52,7 +56,7 @@ pub fn extrair_gallery_id(url: &str) -> Option<String> {
     if id.is_empty() { None } else { Some(id) }
 }
 
-fn detectar_idioma_tags(tags: &[NHentaiTag]) -> Option<String> {
+fn detectar_idioma_tags(tags: &[MangaXTag]) -> Option<String> {
     for tag in tags {
         if tag.kind.as_deref() == Some("language") {
             match tag.name.as_deref().unwrap_or("").to_lowercase().as_str() {
@@ -68,7 +72,7 @@ fn detectar_idioma_tags(tags: &[NHentaiTag]) -> Option<String> {
 }
 
 #[derive(Debug, Deserialize)]
-struct NHentaiSearchItem {
+struct MangaXSearchItem {
     id: u64,
     english_title: Option<String>,
     japanese_title: Option<String>,
@@ -76,13 +80,13 @@ struct NHentaiSearchItem {
 }
 
 #[derive(Debug, Deserialize)]
-struct NHentaiSearchResp {
+struct MangaXSearchResp {
     #[serde(default)]
-    result: Vec<NHentaiSearchItem>,
+    result: Vec<MangaXSearchItem>,
 }
 
-/// Pesquisa galerias no nHentai via API pública v2 (`/api/v2/search?query=...`).
-pub async fn buscar_obras_nhentai(consulta: &str) -> Result<Vec<ObraBuscaResultado>, SourceError> {
+/// Pesquisa galerias no MangaX via API pública v2 (`/api/v2/search?query=...`).
+pub async fn buscar_obras_mangax(consulta: &str) -> Result<Vec<ObraBuscaResultado>, SourceError> {
     let q = consulta.trim();
     if q.is_empty() {
         return Ok(Vec::new());
@@ -109,7 +113,7 @@ pub async fn buscar_obras_nhentai(consulta: &str) -> Result<Vec<ObraBuscaResulta
             resp.status()
         )));
     }
-    let parsed: NHentaiSearchResp = resp.json().await?;
+    let parsed: MangaXSearchResp = resp.json().await?;
     Ok(parsed
         .result
         .into_iter()
@@ -128,7 +132,7 @@ pub async fn buscar_obras_nhentai(consulta: &str) -> Result<Vec<ObraBuscaResulta
                 }
             });
             ObraBuscaResultado {
-                fonte_id: "nhentai".to_string(),
+                fonte_id: "MangaX".to_string(),
                 obra_id_fonte: format!("https://nhentai.net/g/{}/", item.id),
                 titulo,
                 autor: None,
@@ -139,7 +143,7 @@ pub async fn buscar_obras_nhentai(consulta: &str) -> Result<Vec<ObraBuscaResulta
         .collect())
 }
 
-/// Consulta a API v2 do nHentai e retorna os metadados da obra única + capítulo único.
+/// Consulta a API v2 do MangaX e retorna os metadados da obra única + capítulo único.
 pub async fn obter_obra_galeria(url_galeria: &str) -> Result<ObraExtraidaPorLink, SourceError> {
     let id = extrair_gallery_id(url_galeria)
         .ok_or_else(|| SourceError::Operacao("ID de galeria Manga Alternativo inválido na URL".to_string()))?;
@@ -159,7 +163,7 @@ pub async fn obter_obra_galeria(url_galeria: &str) -> Result<ObraExtraidaPorLink
             api_url
         )));
     }
-    let data: NHentaiGalleryResp = resp.json().await?;
+    let data: MangaXGalleryResp = resp.json().await?;
     let titulo = data
         .title
         .pretty
@@ -198,11 +202,11 @@ pub async fn obter_obra_galeria(url_galeria: &str) -> Result<ObraExtraidaPorLink
 }
 
 /// Extrator modular para galerias/capítulos únicos do `nhentai.net`.
-pub struct NHentaiExtractor {
+pub struct MangaXExtractor {
     client: reqwest::Client,
 }
 
-impl NHentaiExtractor {
+impl MangaXExtractor {
     pub fn nova() -> Self {
         let client = reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
@@ -213,7 +217,7 @@ impl NHentaiExtractor {
     }
 }
 
-/// Extrai todas as galerias (`/g/<id>/`) de uma página de listagem do nHentai
+/// Extrai todas as galerias (`/g/<id>/`) de uma página de listagem do MangaX
 /// (autor `/artist/...`, tag `/tag/...`, paródia `/parody/...`, busca `/search/...`).
 pub fn extrair_colecao_html(url_pagina: &str, html: &str) -> ObraExtraidaPorLink {
     let mut vistos = std::collections::HashSet::new();
@@ -324,16 +328,16 @@ fn extrair_caption(trecho: &str) -> Option<String> {
     if txt.is_empty() { None } else { Some(txt.to_string()) }
 }
 
-impl Default for NHentaiExtractor {
+impl Default for MangaXExtractor {
     fn default() -> Self {
         Self::nova()
     }
 }
 
 #[async_trait]
-impl ExtratorSite for NHentaiExtractor {
+impl ExtratorSite for MangaXExtractor {
     fn id(&self) -> &str {
-        "nhentai"
+        "MangaX"
     }
 
     fn descricao(&self) -> &str {
@@ -367,7 +371,7 @@ impl ExtratorSite for NHentaiExtractor {
             )));
         }
 
-        let mut data: NHentaiGalleryResp = resp.json().await?;
+        let mut data: MangaXGalleryResp = resp.json().await?;
         data.pages.sort_by_key(|p| p.number);
         let urls: Vec<String> = data
             .pages
@@ -390,7 +394,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extrai_id_galeria_nhentai() {
+    fn extrai_id_galeria_mangax() {
         assert_eq!(
             extrair_gallery_id("https://nhentai.net/g/381205/"),
             Some("381205".to_string())
@@ -403,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_api_v2_json_nhentai() {
+    fn parse_api_v2_json_mangax() {
         let json = r#"{
             "id": 381205,
             "title": { "pretty": "Hey, Only Look At Ririmu", "english": null, "japanese": null },
@@ -414,7 +418,7 @@ mod tests {
             ],
             "tags": [{ "type": "language", "name": "english" }]
         }"#;
-        let mut parsed: NHentaiGalleryResp = serde_json::from_str(json).unwrap();
+        let mut parsed: MangaXGalleryResp = serde_json::from_str(json).unwrap();
         parsed.pages.sort_by_key(|p| p.number);
         assert_eq!(parsed.pages[0].path, "galleries/2067220/1.png");
         assert_eq!(parsed.pages[1].path, "galleries/2067220/2.png");
@@ -422,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn extrai_colecao_de_autor_nhentai() {
+    fn extrai_colecao_de_autor_mangax() {
         let html = r#"
             <div class="gallery"><a href="/g/660870/" class="cover"><img alt="[Ura no Kyuu] Obra Teste [English]" src="https://t3.nhentai.net/galleries/1/thumb.webp"/></a></div>
             <div class="gallery"><a href="/g/623417/" class="cover"><img alt="[Ura no Kyuu] Obra 2 [Portuguese]" src="https://t3.nhentai.net/galleries/2/thumb.webp"/></a></div>

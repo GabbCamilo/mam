@@ -7,7 +7,7 @@ pub mod protocol;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -29,6 +29,7 @@ pub struct AiEngineManager {
     timeout: Duration,
     proximo_id: AtomicU64,
     processo: Mutex<Option<ProcessoAtivo>>,
+    ultimo_uso: Mutex<Option<Instant>>,
 }
 
 impl AiEngineManager {
@@ -40,6 +41,7 @@ impl AiEngineManager {
             timeout: Duration::from_secs(10),
             proximo_id: AtomicU64::new(1),
             processo: Mutex::new(None),
+            ultimo_uso: Mutex::new(None),
         }
     }
 
@@ -168,27 +170,74 @@ impl AiEngineManager {
 
     /// Envia uma requisição JSON-RPC 2.0 (JSONL) e aguarda resposta com timeout.
     pub async fn chamar(&self, method: &str, params: Value) -> Result<Value, AiEngineError> {
+        const MAX_JSONRPC_LINE_BYTES: usize = 8 * 1024 * 1024;
         let id = self.proximo_id.fetch_add(1, Ordering::SeqCst);
         let req = JsonRpcRequest::nova(id, method, params);
         let linha = format!("{}\n", serde_json::to_string(&req)?);
+        if linha.len() > MAX_JSONRPC_LINE_BYTES {
+            return Err(AiEngineError::Rpc {
+                codigo: -32600,
+                mensagem: "Requisição JSON-RPC excede limite de tamanho permitido.".to_string(),
+            });
+        }
 
         let mut guard = self.processo.lock().await;
         let proc = self.garantir_processo(&mut guard).await?;
+        *self.ultimo_uso.lock().await = Some(Instant::now());
 
-        proc.stdin.write_all(linha.as_bytes()).await?;
-        proc.stdin.flush().await?;
+        if let Err(e) = proc.stdin.write_all(linha.as_bytes()).await {
+            let _ = proc.child.kill().await;
+            *guard = None;
+            return Err(AiEngineError::Io(e));
+        }
+        if let Err(e) = proc.stdin.flush().await {
+            let _ = proc.child.kill().await;
+            *guard = None;
+            return Err(AiEngineError::Io(e));
+        }
 
         let mut resposta_raw = String::new();
-        let lido = tokio::time::timeout(self.timeout, proc.stdout.read_line(&mut resposta_raw))
-            .await
-            .map_err(|_| AiEngineError::Timeout)??;
+        let leitura = tokio::time::timeout(self.timeout, proc.stdout.read_line(&mut resposta_raw)).await;
+        let lido = match leitura {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => {
+                let _ = proc.child.kill().await;
+                *guard = None;
+                return Err(AiEngineError::Io(e));
+            }
+            Err(_) => {
+                // Encerra o processo filho para evitar dessincronização na próxima chamada.
+                let _ = proc.child.kill().await;
+                *guard = None;
+                return Err(AiEngineError::Timeout);
+            }
+        };
 
         if lido == 0 {
             *guard = None;
             return Err(AiEngineError::ProcessoEncerrado);
         }
+        if resposta_raw.len() > MAX_JSONRPC_LINE_BYTES {
+            let _ = proc.child.kill().await;
+            *guard = None;
+            return Err(AiEngineError::Rpc {
+                codigo: -32603,
+                mensagem: "Resposta JSON-RPC do AI Engine excedeu o limite máximo de bytes.".to_string(),
+            });
+        }
 
         let resp: JsonRpcResponse = serde_json::from_str(resposta_raw.trim())?;
+        if resp.id != Some(id) {
+            let _ = proc.child.kill().await;
+            *guard = None;
+            return Err(AiEngineError::Rpc {
+                codigo: -32603,
+                mensagem: format!(
+                    "Dessincronização JSON-RPC: esperado id={id}, recebido={:?}",
+                    resp.id
+                ),
+            });
+        }
         if let Some(err) = resp.error {
             return Err(AiEngineError::Rpc {
                 codigo: err.code,
@@ -220,7 +269,21 @@ impl AiEngineManager {
             if let Some(mut proc) = guard.take() {
                 let _ = proc.child.kill().await;
             }
+            *self.ultimo_uso.lock().await = None;
         }
+    }
+
+    /// Libera RAM encerrando o processo Python caso esteja ocioso há mais de `max_ocioso`.
+    pub async fn encerrar_se_ocioso(&self, max_ocioso: Duration) -> bool {
+        let ocioso = {
+            let guard = self.ultimo_uso.lock().await;
+            guard.is_some_and(|t| t.elapsed() >= max_ocioso)
+        };
+        if ocioso {
+            self.encerrar_se_ativo().await;
+            return true;
+        }
+        false
     }
 
     /// Executa pipeline de OCR local em uma página sem alterar o CBZ original.

@@ -51,8 +51,15 @@ def listar_modelos_locais(diretorios: list[str] | None = None) -> list[dict[str,
 
 
 def inspecionar_modelo(caminho_modelo: str) -> dict[str, Any]:
-    """Retorna metadados de um modelo específico em disco."""
-    alvo = Path(caminho_modelo)
+    """Retorna metadados de um modelo específico em disco dentro dos diretórios permitidos."""
+    alvo = Path(caminho_modelo).resolve()
+    permitidos = [Path(d).resolve() for d in _diretorios_padrao()]
+    if permitidos and not any(alvo == base or base in alvo.parents for base in permitidos):
+        return {
+            "caminho": caminho_modelo,
+            "disponivel": False,
+            "erro": "Caminho de modelo fora dos diretórios autorizados (MAM_MODELS_DIR)",
+        }
     if not alvo.exists() or not alvo.is_file():
         return {
             "caminho": caminho_modelo,
@@ -60,14 +67,23 @@ def inspecionar_modelo(caminho_modelo: str) -> dict[str, Any]:
             "erro": "Modelo não encontrado no caminho informado",
         }
 
+    ext = alvo.suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        return {
+            "caminho": caminho_modelo,
+            "disponivel": False,
+            "erro": f"Extensão de modelo não suportada: {ext}",
+        }
+
     return {
         "id": alvo.stem,
         "nome": alvo.name,
-        "formato": alvo.suffix.lower().lstrip("."),
+        "formato": ext.lstrip("."),
         "caminho": str(alvo),
         "tamanho_bytes": alvo.stat().st_size,
         "sha256": calcular_sha256_arquivo(alvo),
-        "prioridade_runtime": "onnxruntime" if alvo.suffix.lower() == ".onnx" else "pytorch",
+        "prioridade_runtime": "onnxruntime" if ext == ".onnx" else "pytorch",
+        "aviso_seguranca": None if ext == ".onnx" else "Formato PyTorch requer weights_only=True por usar pickle.",
         "disponivel": True,
     }
 

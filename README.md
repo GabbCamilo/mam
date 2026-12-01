@@ -4,6 +4,31 @@ Aplicação desktop multiplataforma (Windows e Linux, **x86-64**) para gerenciam
 
 ---
 
+## Apresentação da Interface (Temas & Estrutura)
+
+A interface do MAM foi projetada para unir **organização portátil** com **personalização visual completa**, mantendo navegação direta entre biblioteca, descoberta multi-fonte, fila de downloads, sincronização segura e inferência local.
+
+### 1. Estrutura da Biblioteca (Tema Dark Padrão)
+Grid responsivo com contagem automática de capítulos, busca instantânea local, ordenação, seleção múltipla e detecção automática de arquivos `.cbz`.
+
+![Biblioteca Principal - Tema Dark Padrão](docs/screenshots/01-biblioteca-dark.png)
+
+### 2. Sistema de Temas, Degradês e Tipografia
+O modal **Aparência e Temas** permite alternar instantaneamente entre **12 presets** (modos escuro, claro e degradês suaves como *Menta Suave*, *Pêssego Dourado*, *Lavanda Celeste*, *Cyber Neon* e *Aurora*), além de escolha de família tipográfica e personalização de cores.
+
+| Seletor de Temas e Fontes | Biblioteca com Tema Claro (*Lavanda Celeste*) |
+| :---: | :---: |
+| ![Aparência e Temas](docs/screenshots/02-tema-personalizacao.png) | ![Biblioteca - Tema Lavanda Celeste](docs/screenshots/03-biblioteca-lavanda.png) |
+
+### 3. Fontes, Busca Universal e Configuração de Conectores
+Na aba **Fontes & Importação**, o MAM oferece **Pesquisa Federada Global**, **Busca Universal (IA Portátil)** e gerenciamento granular de conectores em **Guia / Conectores** — permitindo habilitar ou desabilitar fontes específicas na busca universal (como o conector alternativo `mangax`, que vem **desabilitado por padrão**).
+
+| Busca Universal & Pesquisa Federada | Configuração de Conectores |
+| :---: | :---: |
+| ![Fontes e Busca Universal](docs/screenshots/05-fontes-busca-universal.png) | ![Configuração de Conectores](docs/screenshots/04-conectores-config.png) |
+
+---
+
 ## Stack Tecnológica
 
 - **Desktop**: Tauri 2

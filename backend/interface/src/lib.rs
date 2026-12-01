@@ -261,6 +261,27 @@ fn filtrar_e_ordenar_por_relevancia(
     pontuados.into_iter().map(|(_, o)| o).collect()
 }
 
+async fn conector_habilitado_busca(
+    library_manager: &LibraryManager,
+    conector_id: &str,
+    padrao: bool,
+) -> bool {
+    let chave = format!("conector:habilitado:{}", conector_id);
+    match library_manager.db().obter_configuracao(&chave).await {
+        Ok(Some(v)) => v.trim().eq_ignore_ascii_case("true"),
+        _ => padrao,
+    }
+}
+
+async fn aplicar_preferencias_conectores(
+    library_manager: &LibraryManager,
+    cat: &mut mam_source_integration::connectors::CatalogoConectores,
+) {
+    for site in &mut cat.sites {
+        site.habilitado = conector_habilitado_busca(library_manager, &site.id, site.habilitado).await;
+    }
+}
+
 /// Busca obras por título usando um conector específico (`universal`, `mangadex`, `mangafire` ou conector web com `url_busca`).
 pub async fn source_buscar_obras_por_conector(
     source_manager: Arc<SourceIntegrationManager>,
@@ -271,14 +292,15 @@ pub async fn source_buscar_obras_por_conector(
     if conector_id == "mangadex" {
         return source_buscar_obras(source_manager, consulta).await;
     }
-    if conector_id == "nhentai" {
-        return mam_source_integration::extractors::nhentai::buscar_obras_nhentai(&consulta)
+    if conector_id == "mangax" {
+        return mam_source_integration::extractors::mangax::buscar_obras_mangax(&consulta)
             .await
             .map_err(|e| e.to_string());
     }
-    let cat = mam_source_integration::connectors::GerenciadorConectores::carregar(Some(
+    let mut cat = mam_source_integration::connectors::GerenciadorConectores::carregar(Some(
         library_manager.raiz(),
     ));
+    aplicar_preferencias_conectores(&library_manager, &mut cat).await;
     if conector_id == "universal" {
         let mut set = tokio::task::JoinSet::new();
         let sm_md = source_manager.clone();
@@ -287,17 +309,30 @@ pub async fn source_buscar_obras_por_conector(
             source_buscar_obras(sm_md, q_md).await.unwrap_or_default()
         });
 
-        let q_nh = consulta.clone();
-        set.spawn(async move {
-            mam_source_integration::extractors::nhentai::buscar_obras_nhentai(&q_nh)
-                .await
-                .unwrap_or_default()
-        });
+        let mangax_habilitado = cat
+            .sites
+            .iter()
+            .find(|s| s.id == "mangax")
+            .map(|s| s.habilitado)
+            .unwrap_or(false);
+        if mangax_habilitado {
+            let q_mx = consulta.clone();
+            set.spawn(async move {
+                mam_source_integration::extractors::mangax::buscar_obras_mangax(&q_mx)
+                    .await
+                    .unwrap_or_default()
+            });
+        }
 
         for site in cat
             .sites
             .into_iter()
-            .filter(|s| s.id != "mangadex" && s.id != "nhentai" && (s.api_busca.is_some() || s.url_busca.is_some()))
+            .filter(|s| {
+                s.habilitado
+                    && s.id != "mangadex"
+                    && s.id != "mangax"
+                    && (s.api_busca.is_some() || s.url_busca.is_some())
+            })
             .take(5)
         {
             let q = consulta.clone();
@@ -407,13 +442,145 @@ pub async fn source_listar_capitulos_por_conector(
     Ok(res.capitulos)
 }
 
-/// Lista os conectores declarativos ativos (`System/connectors/sites.json` > padrão).
+/// Lista os conectores declarativos ativos (`System/connectors/sites.json` > padrão),
+/// aplicando as preferências persistidas de habilitação na busca universal.
 pub async fn source_listar_conectores(
     library_manager: Arc<LibraryManager>,
 ) -> Result<mam_source_integration::connectors::CatalogoConectores, String> {
-    Ok(mam_source_integration::connectors::GerenciadorConectores::carregar(Some(
+    let mut cat = mam_source_integration::connectors::GerenciadorConectores::carregar(Some(
         library_manager.raiz(),
-    )))
+    ));
+    aplicar_preferencias_conectores(&library_manager, &mut cat).await;
+    Ok(cat)
+}
+
+/// Habilita ou desabilita um conector para uso na busca universal e pesquisa federada.
+pub async fn source_definir_conector_habilitado(
+    library_manager: Arc<LibraryManager>,
+    conector_id: String,
+    habilitado: bool,
+) -> Result<mam_source_integration::connectors::CatalogoConectores, String> {
+    let id_limpo = conector_id.trim();
+    if id_limpo.is_empty() {
+        return Err("ID do conector inválido".to_string());
+    }
+    let chave = format!("conector:habilitado:{}", id_limpo);
+    library_manager
+        .db()
+        .salvar_configuracao(&chave, if habilitado { "true" } else { "false" })
+        .await
+        .map_err(|e| e.to_string())?;
+    source_listar_conectores(library_manager).await
+}
+
+/// Retorna métricas passivas de saúde operacional das fontes observadas em requisições reais.
+pub async fn source_saude_fontes(
+) -> Result<Vec<mam_source_integration::health_monitor::SourceHealthMetrics>, String> {
+    Ok(mam_source_integration::health_monitor::SourceHealthMonitor::global().listar_todos())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FederatedDiscoveryResponse {
+    pub relatorio: mam_source_integration::orchestrator::OrchestratedDiscoveryReport,
+    pub saude_fontes: Vec<mam_source_integration::health_monitor::SourceHealthMetrics>,
+    pub resultados_offline: Vec<mam_database::OfflineDiscoveryEntry>,
+}
+
+/// Executa pesquisa federada orquestrada entre múltiplas fontes autorizadas,
+/// incluindo coleta passiva de saúde, sugestões de equivalência e fallback offline.
+pub async fn source_pesquisa_federada(
+    library_manager: Arc<LibraryManager>,
+    consulta: String,
+    idioma_preferido: Option<String>,
+    usar_ai: bool,
+) -> Result<FederatedDiscoveryResponse, String> {
+    let raiz = library_manager.raiz();
+    let mut registry = mam_source_integration::registry::SourceRegistry::carregar_de_biblioteca(Some(raiz));
+    let mut cat = mam_source_integration::connectors::GerenciadorConectores::carregar(Some(raiz));
+    aplicar_preferencias_conectores(&library_manager, &mut cat).await;
+    for site in &cat.sites {
+        let contrato = mam_source_integration::registry::SourceContract::from_conector_config(site);
+        let _ = registry.registrar_contrato(contrato);
+    }
+    let fontes_prog: Vec<Arc<dyn mam_source_integration::Fonte>> =
+        vec![Arc::new(mam_source_integration::mangadex::MangaDexFonte::nova())];
+
+    let relatorio = mam_source_integration::orchestrator::DiscoveryOrchestrator::descobrir(
+        &consulta,
+        idioma_preferido.as_deref(),
+        usar_ai,
+        &registry,
+        &fontes_prog,
+        &cat.sites,
+    )
+    .await;
+
+    let saude_fontes =
+        mam_source_integration::health_monitor::SourceHealthMonitor::global().listar_todos();
+    let resultados_offline = library_manager
+        .db()
+        .pesquisar_indice_offline(&consulta, 10)
+        .await
+        .unwrap_or_default();
+
+    Ok(FederatedDiscoveryResponse {
+        relatorio,
+        saude_fontes,
+        resultados_offline,
+    })
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RelatorioOtimizacaoEspaco {
+    pub cache_expirado_removido: usize,
+    pub temporarios_removidos: usize,
+    pub bytes_liberados: u64,
+    pub ai_engine_encerrado: bool,
+}
+
+/// Libera espaço em disco e RAM: expurga cache expirado, remove `.tmp` órfãos,
+/// compacta SQLite (`WAL checkpoint` + `VACUUM`) e encerra o AI Engine se ocioso.
+pub async fn system_otimizar_espaco(
+    library_manager: Arc<LibraryManager>,
+    ai_manager: Arc<mam_ai_engine::AiEngineManager>,
+) -> Result<RelatorioOtimizacaoEspaco, String> {
+    let db = library_manager.db();
+    let cache_expirado_removido = db.expurgar_cache_expirado().await.unwrap_or(0);
+
+    let mut temporarios_removidos = 0usize;
+    let mut bytes_liberados = 0u64;
+    let raiz = library_manager.raiz().to_path_buf();
+
+    if let Ok(entries) = std::fs::read_dir(&raiz) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() && p.extension().is_some_and(|e| e == "tmp") {
+                if let Ok(meta) = entry.metadata() {
+                    bytes_liberados += meta.len();
+                }
+                if std::fs::remove_file(&p).is_ok() {
+                    temporarios_removidos += 1;
+                }
+            }
+        }
+    }
+
+    let db_path = raiz.join("System").join("database.db");
+    let antes_db = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    db.compactar_banco().await.map_err(|e| e.to_string())?;
+    let depois_db = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    bytes_liberados += antes_db.saturating_sub(depois_db);
+
+    let ai_engine_encerrado = ai_manager
+        .encerrar_se_ocioso(std::time::Duration::from_secs(60))
+        .await;
+
+    Ok(RelatorioOtimizacaoEspaco {
+        cache_expirado_removido,
+        temporarios_removidos,
+        bytes_liberados,
+        ai_engine_encerrado,
+    })
 }
 
 /// Verifica se há atualização disponível para os conectores no manifesto oficial.

@@ -3,6 +3,7 @@
 //! metadados complementares e organização híbrida de volumes com caminhos relativos.
 
 pub mod catalogo;
+pub mod identity;
 pub mod metadados;
 
 use std::path::{Path, PathBuf};
@@ -45,6 +46,10 @@ impl LibraryManager {
     /// Cria uma nova instância de `LibraryManager` vinculada ao banco e à raiz da biblioteca.
     pub fn nova(db: Arc<Database>, raiz_biblioteca: PathBuf) -> Self {
         Self { db, raiz_biblioteca }
+    }
+
+    pub fn db(&self) -> &Arc<Database> {
+        &self.db
     }
 
     /// Retorna o caminho da raiz da biblioteca configurada.

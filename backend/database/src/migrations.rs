@@ -16,6 +16,10 @@ const MIGRACOES: &[(i32, &str)] = &[
         2,
         include_str!("migrations/002_capitulos_idioma.sql"),
     ),
+    (
+        3,
+        include_str!("migrations/003_global_discovery.sql"),
+    ),
 ];
 
 /// Executa todas as migrações pendentes.

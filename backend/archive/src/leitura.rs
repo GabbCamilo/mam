@@ -120,13 +120,40 @@ pub fn ler_pagina_cbz_por_nome<P: AsRef<Path>>(
     let mut archive = ZipArchive::new(reader)
         .map_err(|e| ArchiveError::CbzInvalido(format!("CBZ inválido: {}", e)))?;
 
+    const MAX_CBZ_ENTRADAS: usize = 5_000;
+    const MAX_PAGINA_CBZ_BYTES: u64 = 50 * 1024 * 1024;
+    if archive.len() > MAX_CBZ_ENTRADAS {
+        return Err(ArchiveError::CbzInvalido(format!(
+            "CBZ excede o limite máximo de entradas ({} > {})",
+            archive.len(),
+            MAX_CBZ_ENTRADAS
+        )));
+    }
+
     let mut entrada = archive
         .by_name(nome_alvo)
         .map_err(|e| ArchiveError::ImagemNaoEncontrada(format!("{}: {}", nome_alvo, e)))?;
 
-    let tamanho_estimado = usize::try_from(entrada.size()).unwrap_or(0);
+    if entrada.size() > MAX_PAGINA_CBZ_BYTES {
+        return Err(ArchiveError::CbzInvalido(format!(
+            "Página '{}' excede o tamanho máximo permitido ({} bytes)",
+            nome_alvo,
+            entrada.size()
+        )));
+    }
+
+    let tamanho_estimado = usize::try_from(entrada.size()).unwrap_or(0).min(8 * 1024 * 1024);
     let mut buffer = Vec::with_capacity(tamanho_estimado);
-    entrada.read_to_end(&mut buffer).map_err(ArchiveError::Io)?;
+    entrada
+        .take(MAX_PAGINA_CBZ_BYTES + 1)
+        .read_to_end(&mut buffer)
+        .map_err(ArchiveError::Io)?;
+    if buffer.len() as u64 > MAX_PAGINA_CBZ_BYTES {
+        return Err(ArchiveError::CbzInvalido(format!(
+            "Página '{}' excedeu o limite real de descompressão (possível ZIP bomb)",
+            nome_alvo
+        )));
+    }
 
     Ok(PaginaExtraida {
         mime_type: inferir_mime_type(nome_alvo).to_string(),
@@ -292,6 +319,26 @@ mod tests {
         assert_eq!(pag1.mime_type, "image/png");
 
         assert!(ler_pagina_cbz(&caminho_cbz, 2).is_err());
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn bloqueia_cbz_com_excesso_de_entradas_contra_zip_bomb() {
+        let temp = std::env::temp_dir().join(format!("mam_test_zipbomb_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp).unwrap();
+        let caminho_cbz = temp.join("bomb.cbz");
+
+        let file = File::create(&caminho_cbz).unwrap();
+        let mut zip = zip::write::ZipWriter::new(file);
+        let options = FileOptions::default();
+        for i in 0..5_005 {
+            zip.start_file(format!("{i:05}.jpg"), options).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let err = ler_pagina_cbz_por_nome(&caminho_cbz, "00000.jpg", 5_005).unwrap_err();
+        assert!(err.to_string().contains("limite máximo de entradas"));
 
         let _ = fs::remove_dir_all(&temp);
     }

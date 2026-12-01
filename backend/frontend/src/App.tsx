@@ -20,6 +20,8 @@ import {
   ResultadoImportacao,
   StatusOperacao,
   CatalogoConectores,
+  FederatedDiscoveryResponse,
+  SourceHealthMetrics,
   StatusAtualizacaoConectores,
   mamApi,
 } from './api'
@@ -63,7 +65,7 @@ function formatarOrigemFonte(origem: string | null | undefined, tx: (pt: string,
   if (raw === 'weebcentral') return 'WeebCentral'
   if (raw === 'mangaball') return 'MangaBall'
   if (raw === 'mangalivre') return 'MangaLivre'
-  if (raw === 'nhentai') return tx('Manga Alternativo', 'Alternative Manga')
+  if (raw === 'mangax') return tx('Manga Alternativo', 'Alternative Manga')
   if (raw === 'extrator-link' || raw === 'generico') return tx('Extrator Web (IA)', 'Web Extractor (AI)')
   return origem!.trim()
 }
@@ -159,6 +161,11 @@ function App() {
   const [menuFiltroFontesAberto, setMenuFiltroFontesAberto] = useState(false)
   const [statusAtualizacaoConectores, setStatusAtualizacaoConectores] =
     useState<StatusAtualizacaoConectores | null>(null)
+  const [saudeFontes, setSaudeFontes] = useState<SourceHealthMetrics[]>([])
+  const [consultaFederada, setConsultaFederada] = useState('')
+  const [idiomaFederado, setIdiomaFederado] = useState('')
+  const [buscandoFederada, setBuscandoFederada] = useState(false)
+  const [resultadoFederado, setResultadoFederado] = useState<FederatedDiscoveryResponse | null>(null)
   const [conectorJsonManual, setConectorJsonManual] = useState('')
   const [modoImportacao, setModoImportacao] = useState<'obra' | 'capitulo'>('obra')
   const [extratores, setExtratores] = useState<ExtratorInfo[]>([])
@@ -348,7 +355,20 @@ function App() {
       .sourceVerificarAtualizacaoConectores()
       .then(setStatusAtualizacaoConectores)
       .catch(() => {})
+    mamApi
+      .sourceSaudeFontes()
+      .then(setSaudeFontes)
+      .catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (abaAtiva === 'fontes') {
+      mamApi
+        .sourceSaudeFontes()
+        .then(setSaudeFontes)
+        .catch(() => {})
+    }
+  }, [abaAtiva])
 
   async function handleCriarObra(e: React.FormEvent) {
     e.preventDefault()
@@ -1354,6 +1374,26 @@ function App() {
                 <button className="mam-btn" onClick={handleDetectarCapitulos}>
                   {tx('Detectar Capítulos CBZ', 'Detect CBZ Chapters')}
                 </button>
+                <button
+                  className="mam-btn"
+                  title={tx('Limpa cache expirado, .tmp órfãos, compacta SQLite e libera RAM ociosa', 'Clears expired cache, orphaned .tmp, compacts SQLite, and frees idle RAM')}
+                  onClick={async () => {
+                    try {
+                      const r = await mamApi.systemOtimizarEspaco()
+                      const mb = (r.bytes_liberados / (1024 * 1024)).toFixed(2)
+                      setMensagem(
+                        tx(
+                          `Otimização concluída: ${mb} MB liberados, ${r.cache_expirado_removido} cache(s) expirado(s) e ${r.temporarios_removidos} .tmp removido(s).`,
+                          `Optimization done: ${mb} MB freed, ${r.cache_expirado_removido} expired cache(s), ${r.temporarios_removidos} .tmp removed.`,
+                        ),
+                      )
+                    } catch (err) {
+                      setMensagem(`Erro na otimização: ${String(err)}`)
+                    }
+                  }}
+                >
+                  🧹 {tx('Otimizar Espaço', 'Optimize Space')}
+                </button>
               </div>
             </div>
 
@@ -2174,6 +2214,170 @@ function App() {
                   + {tx('Importar por Link / HTML', 'Import via Link / HTML')}
                 </button>
               </div>
+            </div>
+
+            <div className="mam-panel" style={{ display: 'grid', gap: '0.75rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <div>
+                  <strong>🌐 {tx('Pesquisa Federada Global (Rede de Descoberta)', 'Global Federated Search (Discovery Network)')}</strong>
+                  <div className="mam-muted" style={{ fontSize: '0.82rem' }}>
+                    {tx(
+                      'Consulta múltiplas fontes autorizadas, exibe procedência, equivalências, ambiguidades e índice offline.',
+                      'Queries multiple authorized sources, showing provenance, equivalences, ambiguities, and offline index.',
+                    )}
+                  </div>
+                </div>
+                <span className="mam-badge">
+                  {saudeFontes.length} {tx('fontes monitoradas', 'monitored sources')}
+                </span>
+              </div>
+              <form
+                className="mam-toolbar-row"
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  if (!consultaFederada.trim()) return
+                  setBuscandoFederada(true)
+                  try {
+                    const resp = await mamApi.sourcePesquisaFederada(
+                      consultaFederada.trim(),
+                      idiomaFederado.trim() || null,
+                      true,
+                    )
+                    setResultadoFederado(resp)
+                    setSaudeFontes(resp.saude_fontes)
+                  } catch (err) {
+                    setMensagem(`Erro na pesquisa federada: ${String(err)}`)
+                  } finally {
+                    setBuscandoFederada(false)
+                  }
+                }}
+              >
+                <input
+                  className="mam-input"
+                  style={{ flex: 1 }}
+                  value={consultaFederada}
+                  onChange={(e) => setConsultaFederada(e.target.value)}
+                  placeholder={tx(
+                    'Ex.: Solo Leveling por Chu-Gong em português...',
+                    'E.g.: Solo Leveling by Chu-Gong in English...',
+                  )}
+                />
+                <select
+                  className="mam-select"
+                  value={idiomaFederado}
+                  onChange={(e) => setIdiomaFederado(e.target.value)}
+                  aria-label={tx('Idioma preferido', 'Preferred language')}
+                >
+                  <option value="">{tx('Todos idiomas', 'All languages')}</option>
+                  <option value="pt-br">PT-BR</option>
+                  <option value="en">EN</option>
+                  <option value="es">ES</option>
+                  <option value="ja">JA</option>
+                </select>
+                <button type="submit" className="mam-btn mam-btn-primary" disabled={buscandoFederada}>
+                  {buscandoFederada ? tx('Consultando...', 'Searching...') : tx('Pesquisar na Rede', 'Search Network')}
+                </button>
+              </form>
+
+              {resultadoFederado && (
+                <div style={{ display: 'grid', gap: '0.6rem' }}>
+                  <div className="mam-muted" style={{ fontSize: '0.82rem', display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                    <span>
+                      <strong>{tx('Interpretação:', 'Interpretation:')}</strong>{' '}
+                      {resultadoFederado.relatorio.plano.interpretacao.titulo_principal}
+                    </span>
+                    <span>• {tx('Modo:', 'Mode:')} {resultadoFederado.relatorio.plano.interpretacao.modo}</span>
+                    <span>
+                      • {resultadoFederado.relatorio.relatorio_federado.fontes_consultadas}{' '}
+                      {tx('fonte(s)', 'source(s)')} ({resultadoFederado.relatorio.relatorio_federado.duracao_ms}ms)
+                    </span>
+                    {resultadoFederado.relatorio.plano.motivo_degradacao && (
+                      <span>• ⚠ {resultadoFederado.relatorio.plano.motivo_degradacao}</span>
+                    )}
+                  </div>
+
+                  {resultadoFederado.relatorio.relatorio_federado.falhas.length > 0 && (
+                    <div className="mam-muted" style={{ fontSize: '0.8rem' }}>
+                      {tx('Falhas parciais isoladas:', 'Isolated partial failures:')}{' '}
+                      {resultadoFederado.relatorio.relatorio_federado.falhas
+                        .map((f) => `${f.fonte_id} (${f.motivo})`)
+                        .join(' | ')}
+                    </div>
+                  )}
+
+                  {resultadoFederado.relatorio.relatorio_federado.resultados.length > 0 && (
+                    <div style={{ display: 'grid', gap: '0.45rem' }}>
+                      {resultadoFederado.relatorio.relatorio_federado.resultados.map((res, idx) => {
+                        const ext = res.metadados.identificadores_externos[0]
+                        const sug = resultadoFederado.relatorio.sugestoes_associacao.find(
+                          (s) => s.fonte_id === res.fonte_id && s.obra_id_fonte === ext?.id_externo,
+                        )
+                        return (
+                          <div
+                            key={`${res.fonte_id}-${ext?.id_externo ?? idx}`}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: '0.6rem',
+                              padding: '0.5rem 0.7rem',
+                              borderRadius: 8,
+                              border: '1px solid var(--border-subtle)',
+                              background: 'var(--bg-card)',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <div>
+                              <strong>{res.metadados.titulo_principal}</strong>{' '}
+                              <span className="mam-badge">{res.fonte_nome}</span>{' '}
+                              <span className="mam-badge">
+                                {Math.round((sug?.confianca ?? res.confianca) * 100)}%
+                              </span>
+                              {sug?.requer_confirmacao && (
+                                <span className="mam-badge" style={{ marginLeft: 4 }}>
+                                  ⚠ {tx('Revisar ambiguidade', 'Review ambiguity')}
+                                </span>
+                              )}
+                              <div className="mam-muted" style={{ fontSize: '0.78rem' }}>
+                                {tx('Procedência:', 'Provenance:')} {res.fonte_id}
+                                {ext?.id_externo ? ` (${ext.id_externo})` : ''}
+                                {sug?.evidencias?.length ? ` • ${sug.evidencias.join(', ')}` : ''}
+                              </div>
+                            </div>
+                            {ext?.id_externo && (
+                              <button
+                                type="button"
+                                className="mam-btn"
+                                onClick={() =>
+                                  handleSelecionarObraFonte({
+                                    fonte_id: res.fonte_id,
+                                    obra_id_fonte: ext.id_externo,
+                                    titulo: res.metadados.titulo_principal,
+                                    autor: res.metadados.autores[0] ?? null,
+                                    descricao: null,
+                                    capa_url: res.metadados.capa_url ?? null,
+                                  })
+                                }
+                              >
+                                {tx('Listar Capítulos (CBZ + SHA-256)', 'List Chapters (CBZ + SHA-256)')}
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {resultadoFederado.resultados_offline.length > 0 && (
+                    <div className="mam-muted" style={{ fontSize: '0.8rem' }}>
+                      <strong>{tx('Índice Offline local:', 'Local Offline Index:')}</strong>{' '}
+                      {resultadoFederado.resultados_offline
+                        .map((o) => `${o.titulo_normalizado} (${o.fontes_json})`)
+                        .join(' • ')}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <form onSubmit={handleBuscarNaFonte} className="mam-panel">
@@ -3158,25 +3362,94 @@ function App() {
                 específico pelo link direto, lista ordenada de URLs de imagens ou HTML copiado.
               </div>
               <div>
-                <strong>3. Conectores ativos (v{conectoresCatalogo?.version ?? 'padrão'}):</strong>
+                <strong>3. Configuração de Conectores (v{conectoresCatalogo?.version ?? 'padrão'}) — Busca Universal:</strong>
+                <div style={{ fontSize: '0.82rem', opacity: 0.8, marginTop: '0.2rem' }}>
+                  Habilite ou desabilite quais conectores participam da Busca Universal.
+                </div>
                 <ul
                   style={{
                     margin: '0.4rem 0 0 0',
-                    padding: '0.55rem 0.75rem 0.55rem 1.5rem',
-                    maxHeight: 165,
+                    padding: '0.55rem 0.75rem',
+                    maxHeight: 200,
                     overflowY: 'auto',
                     borderRadius: 8,
                     border: '1px solid var(--border-subtle)',
                     background: 'var(--bg-card)',
+                    listStyle: 'none',
+                    display: 'grid',
+                    gap: '0.4rem',
                   }}
                 >
-                  {(conectoresCatalogo?.sites ?? []).map((s) => (
-                    <li key={s.id}>
-                      <strong>{s.nome}</strong> (<code>{s.dominios.join(', ')}</code> — modo{' '}
-                      <code>{s.tipo}</code>)
-                    </li>
-                  ))}
-                  <li>
+                  {[...(conectoresCatalogo?.sites ?? [])]
+                    .sort((a, b) => {
+                      const aUlt = a.id === 'mangax' || a.habilitado === false ? 1 : 0
+                      const bUlt = b.id === 'mangax' || b.habilitado === false ? 1 : 0
+                      return aUlt - bUlt
+                    })
+                    .map((s) => {
+                    const saude = saudeFontes.find((m) => m.fonte_id === s.id)
+                    const habilitado = s.habilitado !== false
+                    const labelSaude = !habilitado
+                      ? 'Desabilitado'
+                      : saude?.estado === 'indisponivel'
+                        ? 'Indisponível'
+                        : saude?.estado === 'degradada'
+                          ? 'Degradada'
+                          : saude
+                            ? 'Operacional'
+                            : 'Sem medições'
+                    return (
+                      <li
+                        key={s.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '0.5rem',
+                          opacity: habilitado ? 1 : 0.72,
+                        }}
+                      >
+                        <label
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.45rem',
+                            cursor: 'pointer',
+                            minWidth: 0,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={habilitado}
+                            onChange={async (e) => {
+                              const novoEstado = e.target.checked
+                              try {
+                                const cat = await mamApi.sourceDefinirConectorHabilitado(
+                                  s.id,
+                                  novoEstado,
+                                )
+                                setConectoresCatalogo(cat)
+                                setMensagem(
+                                  `${s.nome} ${novoEstado ? 'habilitado' : 'desabilitado'} na Busca Universal.`,
+                                )
+                              } catch (err) {
+                                setMensagem(`Erro ao atualizar conector: ${String(err)}`)
+                              }
+                            }}
+                          />
+                          <span>
+                            <strong>{s.nome}</strong> (<code>{s.dominios.join(', ')}</code> — modo{' '}
+                            <code>{s.tipo}</code>)
+                          </span>
+                        </label>
+                        <span className="mam-badge" style={{ flexShrink: 0 }} title={saude?.ultimo_erro ?? undefined}>
+                          {labelSaude}
+                          {habilitado && saude ? ` · ${saude.latencia_media_ms}ms` : ''}
+                        </span>
+                      </li>
+                    )
+                  })}
+                  <li style={{ paddingLeft: '1.35rem' }}>
                     <strong>Importar por Link / URL externa</strong> — conector adaptativo com
                     Leitor Web Inteligente (CDP + IA)
                   </li>

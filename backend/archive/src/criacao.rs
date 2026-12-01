@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use zip::ZipWriter;
 use zip::write::FileOptions;
 
@@ -20,7 +20,7 @@ pub fn criar_cbz(
     let file = File::create(destino).map_err(ArchiveError::Io)?;
     let mut zip = ZipWriter::new(file);
     let options = FileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
+        .compression_method(zip::CompressionMethod::Stored);
 
     let mut contador = 1usize;
     let mut tamanho_total = 0u64;
@@ -34,9 +34,7 @@ pub fn criar_cbz(
             .map_err(ArchiveError::Zip)?;
 
         let mut img_file = File::open(caminho_imagem).map_err(ArchiveError::Io)?;
-        let mut buffer = Vec::new();
-        img_file.read_to_end(&mut buffer).map_err(ArchiveError::Io)?;
-        zip.write_all(&buffer).map_err(ArchiveError::Io)?;
+        std::io::copy(&mut img_file, &mut zip).map_err(ArchiveError::Io)?;
 
         contador += 1;
     }

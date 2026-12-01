@@ -11,8 +11,11 @@ use tokio::sync::Mutex;
 
 mod schema;
 mod migrations;
+pub mod discovery_store;
 pub mod models;
 mod operations;
+
+pub use discovery_store::{CacheCategory, OfflineDiscoveryEntry};
 
 use crate::migrations::run_migrations;
 

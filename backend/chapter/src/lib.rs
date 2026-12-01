@@ -17,6 +17,8 @@ use crate::integrity::calcular_sha256;
 
 use serde::{Deserialize, Serialize};
 
+pub mod mapping;
+
 /// Erros do módulo de capítulos.
 #[derive(Debug, thiserror::Error)]
 pub enum ChapterError {

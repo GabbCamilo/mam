@@ -6,7 +6,7 @@
 pub mod generico;
 pub mod mangadex;
 pub mod mangafire;
-pub mod nhentai;
+pub mod mangax;
 
 use std::future::Future;
 use std::io::{Cursor, Write};
@@ -143,12 +143,7 @@ where
     F: FnMut(usize, usize) + Send,
 {
     const MAX_IMAGEM_BYTES: u64 = 50 * 1024 * 1024;
-    let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-        .http1_only()
-        .pool_max_idle_per_host(0)
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::security::criar_cliente_http_seguro(25);
 
     let total = urls.len();
     let mut paginas_bytes: Vec<(&'static str, Vec<u8>)> = Vec::with_capacity(total);
@@ -157,6 +152,7 @@ where
             return Err(SourceError::Operacao("Operação cancelada".to_string()));
         }
         validar_url_http_segura(url_img)?;
+        crate::security::validar_url_externa_ssrf(url_img)?;
         let mut req = client.get(url_img);
         if usar_headers_conector {
             let headers_cfg = crate::connectors::GerenciadorConectores::headers_para_url(url_img, None);
@@ -240,12 +236,12 @@ impl RegistroExtratores {
         }
     }
 
-    /// Cria o registro padrão com MangaDex, MangaFire, nHentai e extrator Genérico.
+    /// Cria o registro padrão com MangaDex, MangaFire, MangaX e extrator Genérico.
     pub fn padrao() -> Self {
         let mut reg = Self::novo();
         reg.registrar(Arc::new(mangadex::MangaDexExtractor::nova()));
         reg.registrar(Arc::new(mangafire::MangaFireExtractor::nova()));
-        reg.registrar(Arc::new(nhentai::NHentaiExtractor::nova()));
+        reg.registrar(Arc::new(mangax::MangaXExtractor::nova()));
         reg.registrar(Arc::new(generico::GenericoExtractor::nova()));
         reg
     }
@@ -504,9 +500,9 @@ pub async fn descobrir_capitulos_por_link_com_biblioteca(
         return Err(SourceError::Operacao("Informe a URL da obra".to_string()));
     }
 
-    // Obras únicas com API direta (ex.: nhentai.net/g/<id>/)
-    if nhentai::extrair_gallery_id(url_limpa).is_some() {
-        return nhentai::obter_obra_galeria(url_limpa).await;
+    // Obras únicas com API direta (mangax)
+    if mangax::extrair_gallery_id(url_limpa).is_some() {
+        return mangax::obter_obra_galeria(url_limpa).await;
     }
 
     let rota = crate::universal::ConectorUniversal::correlacionar_link(url_limpa, raiz_biblioteca);
@@ -519,13 +515,8 @@ pub async fn descobrir_capitulos_por_link_com_biblioteca(
             .map(|s| s.to_string());
 
         if html_capitulo.is_none() {
-            let client_meta = reqwest::Client::builder()
-                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-                .http1_only()
-                .pool_max_idle_per_host(0)
-                .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new());
+            crate::security::validar_url_externa_ssrf(url_limpa)?;
+            let client_meta = crate::security::criar_cliente_http_seguro(15);
             if let Ok(resp) = client_meta.get(url_limpa).send().await {
                 if resp.status().is_success() {
                     if let Ok(texto) = resp.text().await {
@@ -572,12 +563,8 @@ pub async fn descobrir_capitulos_por_link_com_biblioteca(
         return Ok(extraida);
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-        .pool_max_idle_per_host(0)
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    crate::security::validar_url_externa_ssrf(url_limpa)?;
+    let client = crate::security::criar_cliente_http_seguro(20);
 
     let mut html_obtido: Option<String> = None;
     let mut bloqueado_cloudflare = false;
@@ -619,8 +606,8 @@ pub async fn descobrir_capitulos_por_link_com_biblioteca(
 
     let mut melhor_resultado: Option<ObraExtraidaPorLink> = None;
     if let Some(html) = html_obtido {
-        if url_limpa.to_lowercase().contains("nhentai.net/") {
-            let colecao = nhentai::extrair_colecao_html(url_limpa, &html);
+        if mangax::eh_url_colecao_suportada(url_limpa) {
+            let colecao = mangax::extrair_colecao_html(url_limpa, &html);
             if !colecao.capitulos.is_empty() {
                 return Ok(colecao);
             }

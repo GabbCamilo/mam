@@ -235,6 +235,10 @@ class _BrowserSession:
             "--disable-gpu",
             "--no-sandbox",
             "--disable-extensions",
+            "--disable-dev-shm-usage",
+            "--mute-audio",
+            "--no-first-run",
+            "--js-flags=--max-old-space-size=256",
             "--remote-debugging-port=0",
             f"--user-data-dir={self._tmp_dir}",
             "about:blank",
@@ -785,6 +789,45 @@ def _extract_num_set(items: list[dict[str, Any]]) -> set[int]:
     return nums
 
 
+def _validar_url_externa_ssrf(url: str) -> None:
+    """Bloqueia URLs não-HTTP/HTTPS, credenciais embutidas, hosts locais e IPs privados antes do CDP."""
+    import ipaddress
+
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Esquema não permitido em navegação CDP: {parsed.scheme}")
+    if parsed.username or parsed.password:
+        raise ValueError("URL com credenciais embutidas não é permitida")
+    host = (parsed.hostname or "").lower()
+    if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError(f"Host local/interno bloqueado por política SSRF: {host}")
+
+    def _ip_proibido(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        return (
+            ip_obj.is_loopback
+            or ip_obj.is_private
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        )
+
+    try:
+        ip_lit = ipaddress.ip_address(host)
+        if _ip_proibido(ip_lit):
+            raise ValueError(f"IP privado/loopback bloqueado por política SSRF: {host}")
+    except ValueError as exc:
+        if "SSRF" in str(exc):
+            raise
+        try:
+            for _, _, _, _, sockaddr in socket.getaddrinfo(host, parsed.port or 443):
+                ip_res = ipaddress.ip_address(sockaddr[0])
+                if _ip_proibido(ip_res):
+                    raise ValueError(f"Destino DNS privado/loopback bloqueado por SSRF: {host} -> {ip_res}")
+        except OSError:
+            pass
+
+
 def discover_work_chapters(
     url: str,
     preferred_lang: str = "pt-br",
@@ -796,6 +839,7 @@ def discover_work_chapters(
     Se `preferred_lang == 'pt-br'`, complementa automaticamente com capítulos pendentes de `en`
     cujos números ainda não existam em PT-BR (ex.: PT até 100 + ENG 101..150 em sequência).
     """
+    _validar_url_externa_ssrf(url)
     with _BrowserSession() as cdp:
         cdp.call("Page.navigate", {"url": url})
         _wait_spa_settle(
@@ -883,6 +927,7 @@ def extract_chapter_pages(
     memory_hints: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extrai todas as URLs de imagens reais de um capítulo via CDP (Network JSON + scroll)."""
+    _validar_url_externa_ssrf(url)
     with _BrowserSession() as cdp:
         cdp.call("Network.enable")
         cdp.call("Page.navigate", {"url": url})
@@ -1016,6 +1061,7 @@ def extract_chapter_pages(
 
 def search_works_cdp(url_busca: str, conector_id: str = "mangafire") -> list[dict[str, Any]]:
     """Pesquisa obras por título em um conector web (ex.: MangaFire, WeebCentral) via CDP."""
+    _validar_url_externa_ssrf(url_busca)
     with _BrowserSession() as cdp:
         cdp.call("Page.navigate", {"url": url_busca})
         _wait_spa_settle(

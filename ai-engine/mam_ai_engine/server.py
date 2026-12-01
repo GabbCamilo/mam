@@ -9,14 +9,17 @@ from typing import Any, Callable
 from .models_manager import inspecionar_modelo, listar_modelos_locais
 from .pipeline import (
     analyze_reader_dom,
+    classify_page_type,
     classificar_links_capitulos,
     detectar_baloes,
     detectar_provedores_inferencia,
     executar_ocr,
+    interpret_query,
     processar_pagina_completa,
     smart_discover_chapters,
     smart_extract_chapter_pages,
     smart_search_works,
+    suggest_work_matches,
     synthesize_search_api,
     traduzir_regioes,
 )
@@ -47,6 +50,9 @@ def handle_request(req: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         "translate": traduzir_regioes,
         "process_page": processar_pagina_completa,
         "classify_chapter_links": classificar_links_capitulos,
+        "classify_page_type": classify_page_type,
+        "interpret_query": interpret_query,
+        "suggest_work_matches": suggest_work_matches,
         "analyze_reader_dom": analyze_reader_dom,
         "smart_discover_chapters": smart_discover_chapters,
         "smart_extract_chapter_pages": smart_extract_chapter_pages,
@@ -78,6 +84,11 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     for raw_line in sys.stdin:
+        if len(raw_line.encode("utf-8", errors="replace")) > 8 * 1024 * 1024:
+            err_resp = make_error(None, -32600, "Mensagem JSON-RPC excede o limite de 8 MiB")
+            sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            continue
         line = raw_line.strip()
         if not line:
             continue

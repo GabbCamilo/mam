@@ -255,6 +255,54 @@ async fn source_listar_conectores(
 }
 
 #[tauri::command]
+async fn source_definir_conector_habilitado(
+    library_manager: tauri::State<'_, Arc<LibraryManager>>,
+    conector_id: String,
+    habilitado: bool,
+) -> Result<mam_source_integration::connectors::CatalogoConectores, String> {
+    mam_interface::source_definir_conector_habilitado(
+        library_manager.inner().clone(),
+        conector_id,
+        habilitado,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn source_saude_fontes(
+) -> Result<Vec<mam_source_integration::health_monitor::SourceHealthMetrics>, String> {
+    mam_interface::source_saude_fontes().await
+}
+
+#[tauri::command]
+async fn source_pesquisa_federada(
+    library_manager: tauri::State<'_, Arc<LibraryManager>>,
+    consulta: String,
+    idioma_preferido: Option<String>,
+    usar_ai: Option<bool>,
+) -> Result<mam_interface::FederatedDiscoveryResponse, String> {
+    mam_interface::source_pesquisa_federada(
+        library_manager.inner().clone(),
+        consulta,
+        idioma_preferido,
+        usar_ai.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn system_otimizar_espaco(
+    library_manager: tauri::State<'_, Arc<LibraryManager>>,
+    ai_manager: tauri::State<'_, Arc<AiEngineManager>>,
+) -> Result<mam_interface::RelatorioOtimizacaoEspaco, String> {
+    mam_interface::system_otimizar_espaco(
+        library_manager.inner().clone(),
+        ai_manager.inner().clone(),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn source_verificar_atualizacao_conectores(
     library_manager: tauri::State<'_, Arc<LibraryManager>>,
     manifest_url: Option<String>,
@@ -1206,6 +1254,10 @@ pub fn run() {
       bridge_rotacionar_token,
       source_buscar_obras_por_conector,
       source_listar_conectores,
+      source_definir_conector_habilitado,
+      source_saude_fontes,
+      source_pesquisa_federada,
+      system_otimizar_espaco,
       source_verificar_atualizacao_conectores,
       source_atualizar_conectores_remoto,
       source_importar_conector_json,

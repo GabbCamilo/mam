@@ -299,3 +299,178 @@ def synthesize_search_api(params: dict[str, Any]) -> dict[str, Any]:
     base_url = str(params.get("base_url", "")).strip()
     query = str(params.get("query") or "manga").strip()
     return synthesize_search_api_cdp(base_url, query)
+
+
+def classify_page_type(params: dict[str, Any]) -> dict[str, Any]:
+    """Classifica página (obra, volume, capitulo, busca, ruido_irrelevante, insuficiente_ambiguo) com fallback determinístico."""
+    url = str(params.get("url", "")).strip().lower()
+    html = str(params.get("html", "")).lower()
+
+    if any(p in url for p in ("/login", "/privacy", "/terms", "/dmca", "/contact")):
+        return {"tipo": "ruido_irrelevante", "confianca": 0.92, "modo": "deterministico"}
+    if not html or len(html.strip()) < 40:
+        return {"tipo": "insuficiente_ambiguo", "confianca": 0.25, "modo": "deterministico"}
+    if any(p in url for p in ("/search", "?q=", "?s=", "/filter?")):
+        return {"tipo": "busca", "confianca": 0.85, "modo": "deterministico"}
+
+    qtd_imgs = html.count("<img")
+    qtd_caps = sum(html.count(p) for p in ("/chapter/", "/chapters/", "/capitulo/", "/capitulo-", "/read/"))
+    if any(p in url for p in ("/chapter/", "/chapters/", "/capitulo/", "/read/")) or (qtd_imgs >= 5 and qtd_caps <= 2):
+        return {"tipo": "capitulo", "confianca": 0.9, "modo": "deterministico"}
+    if "/volume/" in url or "/vol-" in url:
+        return {"tipo": "volume", "confianca": 0.84, "modo": "deterministico"}
+    if any(p in url for p in ("/obra/", "/manga/", "/title/", "/series/")) or qtd_caps >= 2 or "cap. " in html:
+        return {"tipo": "obra", "confianca": 0.88, "modo": "deterministico"}
+    return {"tipo": "insuficiente_ambiguo", "confianca": 0.35, "modo": "deterministico"}
+
+
+def _normalizar_texto_ia(texto: str) -> str:
+    import re
+    import unicodedata
+
+    decomp = unicodedata.normalize("NFKD", texto)
+    sem_acentos = "".join(c for c in decomp if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", sem_acentos.lower()).strip()
+
+
+def interpret_query(params: dict[str, Any]) -> dict[str, Any]:
+    """Interpreta consulta de descoberta em linguagem natural sem inventar URLs ou capítulos."""
+    import re
+
+    consulta = str(params.get("consulta") or params.get("query") or "").strip()
+    if not consulta:
+        return {
+            "titulo_principal": "",
+            "titulos_alternativos": [],
+            "autor": None,
+            "identificador_externo": None,
+            "idioma_desejado": params.get("idioma_preferido"),
+            "metadados_faltantes": ["titulo", "autor"],
+            "evidencias": ["consulta_vazia"],
+            "confianca": 0.0,
+            "modo": "deterministico_heuristico",
+        }
+
+    evidencias: list[str] = []
+    texto_trabalho = consulta
+    autor: str | None = None
+    identificador: str | None = None
+    idioma = params.get("idioma_preferido")
+
+    # Extrair identificador explícito (ex: UUID MangaDex ou prefixo mal:/anilist:)
+    m_uuid = re.search(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", texto_trabalho, re.I)
+    if m_uuid:
+        identificador = m_uuid.group(0)
+        texto_trabalho = (texto_trabalho[: m_uuid.start()] + " " + texto_trabalho[m_uuid.end() :]).strip()
+        evidencias.append("identificador_uuid_detectado")
+
+    # Extrair marcador de idioma
+    for padrao, codigo in (
+        (r"\b(?:em\s+portugu[eê]s|pt-?br)\b", "pt-br"),
+        (r"\b(?:em\s+ingl[eê]s|english|\ben\b)\b", "en"),
+        (r"\b(?:em\s+espanhol|espa[nñ]ol|\bes\b)\b", "es"),
+        (r"\b(?:japon[eê]s|raw|\bja\b)\b", "ja"),
+    ):
+        m_lang = re.search(padrao, texto_trabalho, re.I)
+        if m_lang:
+            idioma = codigo
+            texto_trabalho = (texto_trabalho[: m_lang.start()] + " " + texto_trabalho[m_lang.end() :]).strip()
+            evidencias.append(f"idioma_detectado:{codigo}")
+            break
+
+    # Extrair autor ("por X", "by X", "autor: X")
+    m_autor = re.search(r"\b(?:autor\s*:|por\s+|by\s+)([A-Za-zÀ-ÿ0-9 ._-]{2,60})$", texto_trabalho, re.I)
+    if m_autor:
+        autor = m_autor.group(1).strip(" ,.-")
+        texto_trabalho = texto_trabalho[: m_autor.start()].strip(" ,.-")
+        evidencias.append("autor_extraido")
+
+    titulo_principal = re.sub(r"\s+", " ", texto_trabalho).strip(" \"'") or consulta
+    alternativos: list[str] = []
+    if ":" in titulo_principal:
+        base = titulo_principal.split(":", 1)[0].strip()
+        if base and base.lower() != titulo_principal.lower():
+            alternativos.append(base)
+            evidencias.append("variante_sem_subtitulo")
+    norm = _normalizar_texto_ia(titulo_principal)
+    if norm and norm != titulo_principal.lower():
+        alternativos.append(norm)
+
+    faltantes: list[str] = []
+    if not autor:
+        faltantes.append("autor")
+    if not idioma:
+        faltantes.append("idioma")
+
+    return {
+        "titulo_principal": titulo_principal,
+        "titulos_alternativos": alternativos,
+        "autor": autor,
+        "identificador_externo": identificador,
+        "idioma_desejado": idioma,
+        "metadados_faltantes": faltantes,
+        "evidencias": evidencias or ["consulta_textual_direta"],
+        "confianca": 0.9 if identificador else (0.85 if titulo_principal else 0.3),
+        "modo": "deterministico_heuristico",
+    }
+
+
+def suggest_work_matches(params: dict[str, Any]) -> dict[str, Any]:
+    """Ranqueia candidatos já retornados pelas fontes por similaridade, sem inventar registros ou URLs."""
+    consulta = str(params.get("consulta") or "").strip()
+    autor_alvo = _normalizar_texto_ia(str(params.get("autor") or ""))
+    candidatos = params.get("candidatos") or []
+    if not isinstance(candidatos, list):
+        candidatos = []
+
+    tokens_q = set(_normalizar_texto_ia(consulta).split())
+    norm_q = _normalizar_texto_ia(consulta)
+
+    sugestoes: list[dict[str, Any]] = []
+    for cand in candidatos:
+        if not isinstance(cand, dict):
+            continue
+        titulo = str(cand.get("titulo") or "").strip()
+        alts = cand.get("titulos_alternativos") or []
+        todos_titulos = [titulo] + [str(a) for a in alts if isinstance(a, str)]
+        melhor_score = 0.0
+        evidencias: list[str] = []
+
+        for t in todos_titulos:
+            norm_t = _normalizar_texto_ia(t)
+            if not norm_t:
+                continue
+            if norm_t == norm_q and norm_q:
+                melhor_score = max(melhor_score, 0.95)
+                evidencias.append("correspondencia_exata_titulo")
+            elif norm_q and (norm_q in norm_t or norm_t in norm_q):
+                melhor_score = max(melhor_score, 0.78)
+                evidencias.append("correspondencia_parcial_titulo")
+            else:
+                tokens_t = set(norm_t.split())
+                if tokens_q and tokens_t:
+                    jaccard = len(tokens_q & tokens_t) / len(tokens_q | tokens_t)
+                    if jaccard > melhor_score:
+                        melhor_score = jaccard * 0.85
+                        evidencias.append(f"similaridade_tokens:{jaccard:.2f}")
+
+        autor_cand = _normalizar_texto_ia(str(cand.get("autor") or ""))
+        if autor_alvo and autor_cand and autor_alvo == autor_cand:
+            melhor_score = min(1.0, melhor_score + 0.1)
+            evidencias.append("autor_compativel")
+
+        confianca = round(min(1.0, max(0.0, melhor_score)), 3)
+        sugestoes.append({
+            "fonte_id": cand.get("fonte_id"),
+            "obra_id_fonte": cand.get("obra_id_fonte"),
+            "titulo": titulo,
+            "confianca": confianca,
+            "requer_confirmacao": 0.45 <= confianca < 0.85,
+            "evidencias": evidencias or ["sem_evidencia_forte"],
+        })
+
+    sugestoes.sort(key=lambda x: x["confianca"], reverse=True)
+    return {
+        "sugestoes": sugestoes,
+        "modo": "deterministico_heuristico",
+    }

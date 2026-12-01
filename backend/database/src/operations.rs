@@ -950,6 +950,221 @@ impl Database {
         )?;
         Ok(())
     }
+    /// Vincula um registro externo (`fonte_id`, `id_externo`) a uma obra e registra no histórico de associações.
+    pub async fn vincular_obra_fonte(
+        &self,
+        obra_id: ObraId,
+        fonte_id: &str,
+        id_externo: &str,
+        url_externa: Option<&str>,
+        confianca: f64,
+        metodo_associacao: &str,
+        evidencias_json: &str,
+    ) -> DbResult<()> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        let row_id = uuid::Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO obras_fontes (id, obra_id, fonte_id, id_externo, url_externa, confianca, metodo_associacao, evidencias_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(fonte_id, id_externo) DO UPDATE SET
+                obra_id = excluded.obra_id,
+                url_externa = excluded.url_externa,
+                confianca = excluded.confianca,
+                metodo_associacao = excluded.metodo_associacao,
+                evidencias_json = excluded.evidencias_json",
+            params![
+                row_id,
+                obra_id.to_string(),
+                fonte_id,
+                id_externo,
+                url_externa,
+                confianca,
+                metodo_associacao,
+                evidencias_json
+            ],
+        )?;
+        let hist_id = uuid::Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO associacoes_historico (id, obra_id, fonte_id, id_externo, acao, detalhes_json)
+             VALUES (?1, ?2, ?3, ?4, 'vinculada', ?5)",
+            params![
+                hist_id,
+                obra_id.to_string(),
+                fonte_id,
+                id_externo,
+                evidencias_json
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Desvincula um registro externo de uma obra e registra `desvinculada` no histórico.
+    pub async fn desvincular_obra_fonte(
+        &self,
+        obra_id: ObraId,
+        fonte_id: &str,
+        id_externo: &str,
+        detalhes_json: Option<&str>,
+    ) -> DbResult<bool> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        let removidos = tx.execute(
+            "DELETE FROM obras_fontes WHERE obra_id = ?1 AND fonte_id = ?2 AND id_externo = ?3",
+            params![obra_id.to_string(), fonte_id, id_externo],
+        )?;
+        if removidos > 0 {
+            let hist_id = uuid::Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO associacoes_historico (id, obra_id, fonte_id, id_externo, acao, detalhes_json)
+                 VALUES (?1, ?2, ?3, ?4, 'desvinculada', ?5)",
+                params![
+                    hist_id,
+                    obra_id.to_string(),
+                    fonte_id,
+                    id_externo,
+                    detalhes_json
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(removidos > 0)
+    }
+
+    /// Busca obra associada a um par `(fonte_id, id_externo)`.
+    pub async fn buscar_obra_por_fonte_externa(
+        &self,
+        fonte_id: &str,
+        id_externo: &str,
+    ) -> DbResult<Option<ObraId>> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare(
+            "SELECT obra_id FROM obras_fontes WHERE fonte_id = ?1 AND id_externo = ?2 LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![fonte_id, id_externo], |row| row.get::<_, String>(0))?;
+        Ok(rows.next().transpose()?.map(ObraId::from_string))
+    }
+
+    /// Lista todos os vínculos externos de uma obra `(fonte_id, id_externo, url_externa, confianca, metodo)`.
+    pub async fn listar_fontes_da_obra(
+        &self,
+        obra_id: ObraId,
+    ) -> DbResult<Vec<(String, String, Option<String>, f64, String)>> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare(
+            "SELECT fonte_id, id_externo, url_externa, confianca, metodo_associacao
+             FROM obras_fontes WHERE obra_id = ?1 ORDER BY criado_em ASC",
+        )?;
+        let rows = stmt.query_map(params![obra_id.to_string()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Lista o histórico de associações de uma obra `(acao, fonte_id, id_externo, detalhes_json, criado_em)`.
+    pub async fn listar_historico_associacoes(
+        &self,
+        obra_id: ObraId,
+    ) -> DbResult<Vec<(String, String, String, Option<String>, String)>> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare(
+            "SELECT acao, fonte_id, id_externo, detalhes_json, criado_em
+             FROM associacoes_historico WHERE obra_id = ?1 ORDER BY criado_em ASC",
+        )?;
+        let rows = stmt.query_map(params![obra_id.to_string()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Registra procedência e mapeamento de capítulo externo em `capitulos_mapeamento`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn registrar_mapeamento_capitulo(
+        &self,
+        capitulo_id: CapituloId,
+        fonte_id: &str,
+        id_capitulo_externo: &str,
+        numero_texto: &str,
+        volume_texto: Option<&str>,
+        edicao: Option<&str>,
+        tipo_capitulo: &str,
+        idioma: Option<&str>,
+        url_origem: Option<&str>,
+        data_publicacao: Option<&str>,
+    ) -> DbResult<()> {
+        let conn = self.conn.lock().await;
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO capitulos_mapeamento
+             (id, capitulo_id, fonte_id, id_capitulo_externo, numero_texto, volume_texto, edicao, tipo_capitulo, idioma, url_origem, data_publicacao)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                id,
+                capitulo_id.to_string(),
+                fonte_id,
+                id_capitulo_externo,
+                numero_texto,
+                volume_texto,
+                edicao,
+                tipo_capitulo,
+                idioma,
+                url_origem,
+                data_publicacao
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Consulta os registros de procedência e mapeamento de um capítulo.
+    pub async fn listar_mapeamentos_capitulo(
+        &self,
+        capitulo_id: CapituloId,
+    ) -> DbResult<
+        Vec<(
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        )>,
+    > {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare(
+            "SELECT fonte_id, id_capitulo_externo, numero_texto, volume_texto, edicao, tipo_capitulo, idioma, url_origem, data_publicacao
+             FROM capitulos_mapeamento WHERE capitulo_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![capitulo_id.to_string()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
 }
 
 #[cfg(test)]

@@ -78,6 +78,12 @@ pub struct ConectorSiteConfig {
     pub headers_imagem: Option<HashMap<String, String>>,
     #[serde(default)]
     pub estrategia_descoberta: Option<String>,
+    #[serde(default = "habilitado_padrao")]
+    pub habilitado: bool,
+}
+
+fn habilitado_padrao() -> bool {
+    true
 }
 
 fn versao_padrao() -> String {
@@ -382,12 +388,9 @@ impl GerenciadorConectores {
         let url = manifest_url
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(URL_MANIFESTO_OFICIAL);
+        crate::security::validar_url_https_obrigatoria(url)?;
 
-        let client = reqwest::Client::builder()
-            .user_agent("MAM-Updater/0.1.0")
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = crate::security::criar_cliente_http_seguro(15);
 
         let resp_man = client.get(url).send().await?;
         if !resp_man.status().is_success() {
@@ -397,6 +400,18 @@ impl GerenciadorConectores {
             )));
         }
         let manifesto: ManifestoConectores = resp_man.json().await?;
+        crate::security::validar_url_https_obrigatoria(&manifesto.sites_url)?;
+        let sha_obrigatorio = manifesto
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                SourceError::Operacao(
+                    "Manifesto remoto de conectores rejeitado: campo sha256 obrigatório ausente."
+                        .to_string(),
+                )
+            })?;
 
         let resp_sites = client.get(&manifesto.sites_url).send().await?;
         if !resp_sites.status().is_success() {
@@ -406,7 +421,7 @@ impl GerenciadorConectores {
             )));
         }
         let raw_sites = resp_sites.text().await?;
-        Self::salvar_catalogo_atomico(raiz_biblioteca, &raw_sites, manifesto.sha256.as_deref())
+        Self::salvar_catalogo_atomico(raiz_biblioteca, &raw_sites, Some(sha_obrigatorio))
     }
 
     /// Encontra todos os padrões de URL de capítulo configurados para um domínio (ou todos os conectores).
@@ -632,6 +647,7 @@ impl GerenciadorConectores {
                     rejeitar_tokens_imagem: vec!["logo".to_string(), "avatar".to_string(), "favicon".to_string()],
                     headers_imagem: Some(HashMap::from([("Referer".to_string(), format!("https://{}/", host))])),
                     estrategia_descoberta: Some("auto".to_string()),
+                    habilitado: true,
                 };
                 catalogo.sites.push(novo.clone());
                 novo
@@ -874,7 +890,7 @@ mod tests {
             version: "2026.11.20.1".to_string(),
             sites: vec![
                 ConectorSiteConfig {
-                    id: "nhentai".to_string(),
+                    id: "mangax".to_string(),
                     nome: "Manga Alternativo".to_string(),
                     versao: "1.0.0".to_string(),
                     tipo: "api".to_string(),
@@ -890,6 +906,7 @@ mod tests {
                     rejeitar_tokens_imagem: vec![],
                     headers_imagem: None,
                     estrategia_descoberta: None,
+                    habilitado: false,
                 },
                 ConectorSiteConfig {
                     id: "learned-custom".to_string(),
@@ -908,6 +925,7 @@ mod tests {
                     rejeitar_tokens_imagem: vec![],
                     headers_imagem: None,
                     estrategia_descoberta: None,
+                    habilitado: true,
                 },
             ],
         };
@@ -916,8 +934,17 @@ mod tests {
             user_cat,
             GerenciadorConectores::carregar_padrao(),
         );
-        let nh = merged.sites.iter().find(|s| s.id == "nhentai").unwrap();
-        assert!(nh.url_busca.is_some());
+        let mx = merged.sites.iter().find(|s| s.id == "mangax").unwrap();
+        assert!(mx.url_busca.is_some());
         assert!(merged.sites.iter().any(|s| s.id == "learned-custom"));
+    }
+
+    #[test]
+    fn mangax_desabilitado_por_padrao_e_outros_habilitados() {
+        let padrao = GerenciadorConectores::carregar_padrao();
+        let mx = padrao.sites.iter().find(|s| s.id == "mangax").unwrap();
+        assert!(!mx.habilitado, "mangax deve vir desabilitado por padrão");
+        let md = padrao.sites.iter().find(|s| s.id == "mangadex").unwrap();
+        assert!(md.habilitado, "mangadex deve vir habilitado por padrão");
     }
 }

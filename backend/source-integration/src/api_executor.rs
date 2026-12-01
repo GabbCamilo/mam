@@ -122,12 +122,9 @@ impl ExecutorApiConector {
         }
         let q_enc = codificar_query(q);
         let url = cfg.endpoint.replace("{query}", &q_enc);
+        crate::security::validar_url_externa_ssrf(&url)?;
 
-        let client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = crate::security::criar_cliente_http_seguro(15);
 
         let metodo = cfg.metodo.trim().to_uppercase();
         let mut req = if metodo == "POST" {
@@ -152,6 +149,17 @@ impl ExecutorApiConector {
                 resp.status()
             )));
         }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        crate::security::validar_resposta_http(
+            content_type.as_deref(),
+            resp.content_length(),
+            crate::security::MAX_BYTES_RESPOSTA_DESCOBERTA,
+            &["application/json", "text/json", "text/plain"],
+        )?;
 
         let json: Value = resp.json().await?;
         mapear_json_para_obras(conector_id, cfg, &json)

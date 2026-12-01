@@ -16,6 +16,15 @@ pub fn extrair_paginas<P: AsRef<Path>>(caminho_cbz: P) -> Result<Vec<String>, su
     let mut archive = ZipArchive::new(reader)
         .map_err(|e| super::ChapterError::CbzInvalido(format!("CBZ inválido: {}", e)))?;
 
+    const MAX_CBZ_ENTRADAS: usize = 5_000;
+    if archive.len() > MAX_CBZ_ENTRADAS {
+        return Err(super::ChapterError::CbzInvalido(format!(
+            "CBZ excede o limite de entradas ({} > {})",
+            archive.len(),
+            MAX_CBZ_ENTRADAS
+        )));
+    }
+
     let mut paginas: Vec<String> = (0..archive.len())
         .filter_map(|i| {
             archive.by_index(i).ok().and_then(|entry| {

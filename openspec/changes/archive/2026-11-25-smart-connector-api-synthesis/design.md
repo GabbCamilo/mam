@@ -23,7 +23,7 @@ Adicionar campos opcionais com `#[serde(default)]` em `ConectorSiteConfig` (100%
   - `formato: String` (`"json"` | `"html"`)
   - `caminho_itens: Option<String>` (ex.: `"data.items"` ou `"result"`)
   - `campo_id_ou_url: String` (ex.: `"id"` ou `"slug"` ou `"url"`)
-  - `template_url_obra: Option<String>` (ex.: `"https://nhentai.net/g/{id}/"`)
+  - `template_url_obra: Option<String>` (ex.: `"https://mangax.example/g/{id}/"`)
   - `campo_titulo: String` (ex.: `"english_title"` | `"title"`)
   - `campo_capa: Option<String>` (ex.: `"thumbnail"`)
   - `template_url_capa: Option<String>`

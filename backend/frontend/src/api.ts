@@ -133,6 +133,7 @@ export interface ConectorSiteConfig {
   dominios: string[]
   url_busca?: string | null
   padroes_url_capitulo: string[]
+  habilitado?: boolean
 }
 
 export interface CatalogoConectores {
@@ -146,6 +147,81 @@ export interface StatusAtualizacaoConectores {
   versao_remota?: string | null
   atualizacao_disponivel: boolean
   notas?: string | null
+}
+
+export interface SourceHealthMetrics {
+  fonte_id: string
+  estado: 'operacional' | 'degradada' | 'indisponivel'
+  total_requisicoes: number
+  total_sucessos: number
+  total_falhas: number
+  falhas_consecutivas: number
+  latencia_media_ms: number
+  ultima_latencia_ms: number
+  mudancas_estruturais_detectadas: number
+  ultimo_erro?: string | null
+  ultima_atualizacao?: string | null
+}
+
+export interface FederatedDiscoveryResponse {
+  relatorio: {
+    plano: {
+      consulta_original: string
+      interpretacao: {
+        titulo_principal: string
+        titulos_alternativos: string[]
+        autor?: string | null
+        idioma_desejado?: string | null
+        confianca: number
+        modo: string
+        evidencias: string[]
+      }
+      fontes_selecionadas: string[]
+      ai_disponivel: boolean
+      motivo_degradacao?: string | null
+    }
+    relatorio_federado: {
+      consulta: string
+      resultados: Array<{
+        fonte_id: string
+        fonte_nome: string
+        confianca: number
+        metadados: {
+          titulo_principal: string
+          titulos_alternativos: string[]
+          autores: string[]
+          capa_url?: string | null
+          identificadores_externos: Array<{
+            fonte_id: string
+            id_externo: string
+            url_externa?: string | null
+          }>
+        }
+      }>
+      falhas: Array<{
+        fonte_id: string
+        motivo: string
+        transitoria: boolean
+      }>
+      fontes_consultadas: number
+      duracao_ms: number
+    }
+    sugestoes_associacao: Array<{
+      fonte_id: string
+      obra_id_fonte: string
+      titulo: string
+      confianca: number
+      requer_confirmacao: boolean
+      evidencias: string[]
+    }>
+  }
+  saude_fontes: SourceHealthMetrics[]
+  resultados_offline: Array<{
+    id: string
+    titulo_normalizado: string
+    metadados_json: string
+    fontes_json: string
+  }>
 }
 
 export interface ResultadoIA {
@@ -396,6 +472,29 @@ export const mamApi = {
       consulta,
     }),
   sourceListarConectores: () => invoke<CatalogoConectores>('source_listar_conectores'),
+  sourceDefinirConectorHabilitado: (conectorId: string, habilitado: boolean) =>
+    invoke<CatalogoConectores>('source_definir_conector_habilitado', {
+      conectorId,
+      habilitado,
+    }),
+  sourceSaudeFontes: () => invoke<SourceHealthMetrics[]>('source_saude_fontes'),
+  sourcePesquisaFederada: (
+    consulta: string,
+    idiomaPreferido?: string | null,
+    usarAi = true,
+  ) =>
+    invoke<FederatedDiscoveryResponse>('source_pesquisa_federada', {
+      consulta,
+      idiomaPreferido: idiomaPreferido ?? null,
+      usarAi,
+    }),
+  systemOtimizarEspaco: () =>
+    invoke<{
+      cache_expirado_removido: number
+      temporarios_removidos: number
+      bytes_liberados: number
+      ai_engine_encerrado: boolean
+    }>('system_otimizar_espaco'),
   sourceVerificarAtualizacaoConectores: (manifestUrl?: string | null) =>
     invoke<StatusAtualizacaoConectores>('source_verificar_atualizacao_conectores', {
       manifestUrl: manifestUrl ?? null,

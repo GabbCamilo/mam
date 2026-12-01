@@ -19,3 +19,4 @@ mam-database = { path = "../database" }
 
 [dev-dependencies]
 serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt"] }

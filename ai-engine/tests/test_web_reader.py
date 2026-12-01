@@ -151,6 +151,72 @@ class TestWebReader(unittest.TestCase):
         )
         self.assertEqual(imgs, ["https://cdn.exemplo/001.jpg", "https://cdn.exemplo/002.webp"])
 
+    def test_classify_page_type_sem_modelos(self):
+        from mam_ai_engine.pipeline import classify_page_type
+
+        r_obra = classify_page_type({
+            "url": "https://www.nexusmangas.com/obra/slime",
+            "html": "<html><body><div>Cap. 148</div><div>Cap. 147</div></body></html>",
+        })
+        self.assertEqual(r_obra["tipo"], "obra")
+        r_ruido = classify_page_type({
+            "url": "https://exemplo.org/privacy",
+            "html": "<html><body><p>Política de privacidade extensa aqui.</p></body></html>",
+        })
+        self.assertEqual(r_ruido["tipo"], "ruido_irrelevante")
+
+    def test_interpret_query_e_suggest_work_matches_sem_modelos(self):
+        from mam_ai_engine.pipeline import interpret_query, suggest_work_matches
+
+        interp = interpret_query({"consulta": "Solo Leveling: Arise por Chu-Gong em português"})
+        self.assertEqual(interp["titulo_principal"], "Solo Leveling: Arise")
+        self.assertEqual(interp["autor"], "Chu-Gong")
+        self.assertEqual(interp["idioma_desejado"], "pt-br")
+        self.assertIn("Solo Leveling", interp["titulos_alternativos"])
+        self.assertEqual(interp["modo"], "deterministico_heuristico")
+
+        sug = suggest_work_matches({
+            "consulta": "Solo Leveling",
+            "autor": "Chu-Gong",
+            "candidatos": [
+                {"fonte_id": "mangadex", "obra_id_fonte": "1", "titulo": "Solo Leveling", "autor": "Chu-Gong"},
+                {"fonte_id": "nexus", "obra_id_fonte": "2", "titulo": "Outro Titulo", "autor": "Desconhecido"},
+            ],
+        })
+        self.assertEqual(len(sug["sugestoes"]), 2)
+        self.assertEqual(sug["sugestoes"][0]["fonte_id"], "mangadex")
+        self.assertGreater(sug["sugestoes"][0]["confianca"], sug["sugestoes"][1]["confianca"])
+
+    def test_cdp_ssrf_e_models_inspect_restricao_diretorio(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from mam_ai_engine.models_manager import inspecionar_modelo
+        from mam_ai_engine.web_reader import _validar_url_externa_ssrf
+
+        with self.assertRaises(ValueError):
+            _validar_url_externa_ssrf("http://127.0.0.1:8080/admin")
+        with self.assertRaises(ValueError):
+            _validar_url_externa_ssrf("file:///etc/passwd")
+        _validar_url_externa_ssrf("https://api.mangadex.org/manga")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            models_dir.mkdir()
+            fora = Path(tmp) / "segredo.onnx"
+            fora.write_bytes(b"onnx")
+            anterior = os.environ.get("MAM_MODELS_DIR")
+            os.environ["MAM_MODELS_DIR"] = str(models_dir)
+            try:
+                res = inspecionar_modelo(str(fora))
+                self.assertFalse(res["disponivel"])
+                self.assertIn("fora dos diretórios", res["erro"])
+            finally:
+                if anterior is None:
+                    os.environ.pop("MAM_MODELS_DIR", None)
+                else:
+                    os.environ["MAM_MODELS_DIR"] = anterior
+
 
 if __name__ == "__main__":
     unittest.main()
