@@ -685,7 +685,7 @@ pub async fn descobrir_capitulos_por_link_com_biblioteca(
 
     // Fallback 1: Leitor Web Inteligente (CDP multi-página + seletor de idioma) via ai-engine
     if let Ok(extraida_cdp) =
-        smart_discover_via_ai_engine(url_limpa, idioma_preferido.unwrap_or("pt-br")).await
+        smart_discover_via_ai_engine(url_limpa, idioma_preferido.unwrap_or("pt-br"), &rota).await
     {
         if extraida_cdp.capitulos.len()
             > melhor_resultado.as_ref().map(|r| r.capitulos.len()).unwrap_or(0)
@@ -757,6 +757,7 @@ async fn buscar_html_via_curl(url: &str) -> Option<String> {
 async fn smart_discover_via_ai_engine(
     url_obra: &str,
     idioma_preferido: &str,
+    rota: &crate::universal::RotaCorrelacionada,
 ) -> Result<ObraExtraidaPorLink, SourceError> {
     let py = mam_ai_engine::AiEngineManager::detectar_executavel_python();
     let dir = mam_ai_engine::AiEngineManager::detectar_diretorio_padrao();
@@ -768,6 +769,10 @@ async fn smart_discover_via_ai_engine(
             serde_json::json!({
                 "url_obra": url_obra,
                 "idioma_preferido": idioma_preferido,
+                "memory_hints": {
+                    "padroes_url": rota.padroes_url,
+                    "passos_descoberta": rota.passos_descoberta,
+                },
             }),
         )
         .await

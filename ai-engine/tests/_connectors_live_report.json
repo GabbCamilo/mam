@@ -1,0 +1,184 @@
+[
+  {
+    "id": "mangadex",
+    "status": "ok",
+    "count": 3,
+    "ms": 1171
+  },
+  {
+    "id": "mangafire",
+    "status": "empty",
+    "count": 0,
+    "sample": null,
+    "ms": 15453
+  },
+  {
+    "id": "mangalivre",
+    "status": "ok",
+    "count": 20,
+    "sample": "Mangás",
+    "ms": 9250
+  },
+  {
+    "id": "weebcentral",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 4936
+  },
+  {
+    "id": "mangaball",
+    "status": "empty",
+    "count": 0,
+    "sample": null,
+    "ms": 10344
+  },
+  {
+    "id": "atsumaru",
+    "status": "ok",
+    "count": 3,
+    "sample": "Witch Hat Atelier",
+    "ms": 4203
+  },
+  {
+    "id": "onisaga",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 1796
+  },
+  {
+    "id": "kagane",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 3890
+  },
+  {
+    "id": "aquareader",
+    "status": "empty",
+    "count": 0,
+    "sample": null,
+    "ms": 13109
+  },
+  {
+    "id": "comick",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 4828
+  },
+  {
+    "id": "comix",
+    "status": "empty",
+    "count": 0,
+    "sample": null,
+    "ms": 13530
+  },
+  {
+    "id": "mangadot",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 1860
+  },
+  {
+    "id": "mangabuddy",
+    "status": "empty",
+    "count": 0,
+    "sample": null,
+    "ms": 10686
+  },
+  {
+    "id": "qtoon",
+    "status": "empty",
+    "count": 0,
+    "sample": null,
+    "ms": 9265
+  },
+  {
+    "id": "specterscans",
+    "status": "empty",
+    "count": 0,
+    "sample": null,
+    "ms": 9484
+  },
+  {
+    "id": "mangago",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 844
+  },
+  {
+    "id": "allmanga",
+    "status": "ok",
+    "count": 20,
+    "sample": "Overgeared (Team Argo)",
+    "ms": 3546
+  },
+  {
+    "id": "mangagoku",
+    "status": "ok",
+    "count": 20,
+    "sample": "The Failed Hero Candidate Becomes the Great Evil King",
+    "ms": 2139
+  },
+  {
+    "id": "asurascans",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 829
+  },
+  {
+    "id": "batcave",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 859
+  },
+  {
+    "id": "readcomicsonline",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 844
+  },
+  {
+    "id": "mangahub",
+    "status": "cloudflare",
+    "error": "CLOUDFLARE_CHALLENGE: Site protegido por verificação humana (use Janela Assistida).",
+    "ms": 905
+  },
+  {
+    "id": "mangakatana",
+    "status": "ok",
+    "count": 20,
+    "sample": "Random",
+    "ms": 6421
+  },
+  {
+    "id": "mgread",
+    "status": "ok",
+    "count": 16,
+    "sample": "The Archduke’s Gorgeous Wedding Was a Fraud",
+    "ms": 2328
+  },
+  {
+    "id": "mangaxo",
+    "status": "empty",
+    "count": 0,
+    "sample": null,
+    "ms": 9625
+  },
+  {
+    "id": "kingofshojo",
+    "status": "ok",
+    "count": 20,
+    "sample": "Solo Leveling: Ragnarok Chapter 74 9.0",
+    "ms": 5875
+  },
+  {
+    "id": "nexusmangas",
+    "status": "empty",
+    "count": 0,
+    "sample": null,
+    "ms": 9421
+  },
+  {
+    "id": "mangax",
+    "status": "skipped_disabled"
+  }
+]

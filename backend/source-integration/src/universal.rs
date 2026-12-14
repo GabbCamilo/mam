@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::ai_memory::{GerenciadorMemoriaIA, TipoPadraoMemoria};
-use crate::connectors::{ConectorSiteConfig, GerenciadorConectores};
+use crate::connectors::{ConectorSiteConfig, GerenciadorConectores, PassoDescoberta};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RotaCorrelacionada {
@@ -20,6 +20,8 @@ pub struct RotaCorrelacionada {
     pub seletores_imagem: Vec<String>,
     #[serde(default)]
     pub seletor_link: Option<String>,
+    #[serde(default)]
+    pub passos_descoberta: Vec<PassoDescoberta>,
 }
 
 pub struct ConectorUniversal;
@@ -107,6 +109,11 @@ impl ConectorUniversal {
                 .next()
             });
 
+        let passos_descoberta = conector_match
+            .as_ref()
+            .map(|c| c.passos_descoberta.clone())
+            .unwrap_or_default();
+
         match conector_match {
             Some(c) => RotaCorrelacionada {
                 conector_id: c.id,
@@ -115,6 +122,7 @@ impl ConectorUniversal {
                 padroes_url,
                 seletores_imagem,
                 seletor_link,
+                passos_descoberta,
             },
             None if !padroes_url.is_empty() => RotaCorrelacionada {
                 conector_id: "universal-memoria".to_string(),
@@ -123,6 +131,7 @@ impl ConectorUniversal {
                 padroes_url,
                 seletores_imagem,
                 seletor_link,
+                passos_descoberta,
             },
             None => RotaCorrelacionada {
                 conector_id: "universal-heuristica".to_string(),
@@ -131,6 +140,7 @@ impl ConectorUniversal {
                 padroes_url: GerenciadorConectores::padroes_capitulo_ativos(raiz_biblioteca),
                 seletores_imagem,
                 seletor_link,
+                passos_descoberta,
             },
         }
     }

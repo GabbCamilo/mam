@@ -40,13 +40,21 @@ type AbaAtiva = 'biblioteca' | 'fontes' | 'downloads' | 'transferencia' | 'ai'
 type SubAbaObra = 'capitulos' | 'volumes' | 'marcados'
 type OrdemBiblioteca = 'nome-asc' | 'nome-desc' | 'recente' | 'antigo'
 
+function normalizarIdiomaLabel(raw: string): string {
+  const low = raw.trim().toLowerCase()
+  if (low === 'pt-br' || low === 'pt_br' || low === 'pt' || low === 'portuguese') return 'PT'
+  if (low === 'en' || low === 'eng' || low === 'english') return 'ENG'
+  if (low === 'ja' || low === 'jp' || low === 'jpn' || low === 'japanese') return 'JPN'
+  return raw.trim().toUpperCase()
+}
+
 function obterIdiomaCapitulo(cap: Capitulo): string | null {
   if (cap.idioma && cap.idioma.trim().length > 0) {
-    return cap.idioma.trim()
+    return normalizarIdiomaLabel(cap.idioma)
   }
   const partes = cap.caminho_relativo.split('/').filter(Boolean)
   if (partes.length >= 4) {
-    return partes[2]
+    return normalizarIdiomaLabel(partes[2])
   }
   return null
 }
@@ -176,11 +184,13 @@ function App() {
   const [extUrlsTexto, setExtUrlsTexto] = useState('')
   const [extIdiomaPreferido, setExtIdiomaPreferido] = useState<'pt-br' | 'en' | 'ja' | 'all'>('pt-br')
   const [autoImportarAssistida, setAutoImportarAssistida] = useState(true)
+  const [janelaAssistidaAtiva, setJanelaAssistidaAtiva] = useState(false)
   const [extDestinoModo, setExtDestinoModo] = useState<'auto' | 'existente' | 'novo'>('auto')
   const [extObraDestinoId, setExtObraDestinoId] = useState('')
   const [resultadoImportacao, setResultadoImportacao] = useState<ResultadoImportacao | null>(null)
   const assistidaCtxRef = useRef({
     autoImportarAssistida: true,
+    janelaAssistidaAtiva: false,
     modalImportarUrlAberto: false,
     modoImportacao: 'obra' as 'obra' | 'capitulo',
     extIdiomaPreferido: 'pt-br' as 'pt-br' | 'en' | 'ja' | 'all',
@@ -192,6 +202,7 @@ function App() {
   })
   assistidaCtxRef.current = {
     autoImportarAssistida,
+    janelaAssistidaAtiva,
     modalImportarUrlAberto,
     modoImportacao,
     extIdiomaPreferido,
@@ -210,6 +221,7 @@ function App() {
   useEffect(() => {
     let unlistenCap: (() => void) | null = null
     let unlistenLearned: (() => void) | null = null
+    let unlistenClosed: (() => void) | null = null
 
     listen<CapturaJanelaAssistida>('assisted-window://captured', async (event) => {
       const cap = event.payload
@@ -248,8 +260,10 @@ function App() {
           setCapitulosFonte(res.capitulos)
           setFiltroIdiomaFonte('TODOS')
           setSelecionadosIds([])
-          setModalImportarUrlAberto(false)
-          setAbaAtiva('fontes')
+          if (!ctx.janelaAssistidaAtiva) {
+            setModalImportarUrlAberto(false)
+            setAbaAtiva('fontes')
+          }
           setMensagem(
             `Auto-captura: ${res.capitulos.length} capítulo(s) encontrado(s) em "${obraResult.titulo}".`,
           )
@@ -318,9 +332,16 @@ function App() {
       unlistenLearned = fn
     })
 
+    listen('assisted-window://closed', () => {
+      setJanelaAssistidaAtiva(false)
+    }).then((fn) => {
+      unlistenClosed = fn
+    })
+
     return () => {
       if (unlistenCap) unlistenCap()
       if (unlistenLearned) unlistenLearned()
+      if (unlistenClosed) unlistenClosed()
     }
   }, [])
 
@@ -866,6 +887,19 @@ function App() {
     }
   }
 
+  function carregarCapasResultados(obras: ObraBuscaResultado[]) {
+    for (const item of obras) {
+      if (item.capa_url && !capasCache[item.capa_url]) {
+        mamApi
+          .sourceObterCapa(item.capa_url)
+          .then((dataUrl: string) => {
+            setCapasCache((prev) => ({ ...prev, [item.capa_url!]: dataUrl }))
+          })
+          .catch(() => {})
+      }
+    }
+  }
+
   async function handleBuscarNaFonte(e: React.FormEvent) {
     e.preventDefault()
     if (!consultaFonte.trim()) {
@@ -890,16 +924,7 @@ function App() {
       setSelecionadosIds([])
 
       // Carrega capas em segundo plano pelo backend Rust (evita bloqueio de Referer/CSP)
-      for (const item of res) {
-        if (item.capa_url && !capasCache[item.capa_url]) {
-          mamApi
-            .sourceObterCapa(item.capa_url)
-            .then((dataUrl: string) => {
-              setCapasCache((prev) => ({ ...prev, [item.capa_url!]: dataUrl }))
-            })
-            .catch(() => {})
-        }
-      }
+      carregarCapasResultados(res)
     } catch (err) {
       setMensagem(`Erro na busca de fontes: ${String(err)}`)
     } finally {
@@ -1124,11 +1149,12 @@ function App() {
     for (const cap of capitulosFiltrados) {
       const dir = obterDiretorioCapitulo(cap)
       const idioma = obterIdiomaCapitulo(cap)
-      const existente = grupos.get(dir)
+      const chaveGrupo = `${dir}::${idioma ?? ''}`
+      const existente = grupos.get(chaveGrupo)
       if (existente) {
         existente.capitulos.push(cap)
       } else {
-        grupos.set(dir, { chave: dir, idioma, capitulos: [cap] })
+        grupos.set(chaveGrupo, { chave: dir, idioma, capitulos: [cap] })
       }
     }
     return Array.from(grupos.values())
@@ -1143,10 +1169,15 @@ function App() {
     .sort((a, b) => {
       if (ordemBiblioteca === 'nome-asc') return a.obra.titulo.localeCompare(b.obra.titulo)
       if (ordemBiblioteca === 'nome-desc') return b.obra.titulo.localeCompare(a.obra.titulo)
-      if (ordemBiblioteca === 'recente') {
-        return b.obra.data_arquivamento.localeCompare(a.obra.data_arquivamento)
+      if (ordemBiblioteca === 'recente' || ordemBiblioteca === 'antigo') {
+        const tsA = Date.parse(a.ultima_atualizacao || a.obra.data_arquivamento) || 0
+        const tsB = Date.parse(b.ultima_atualizacao || b.obra.data_arquivamento) || 0
+        if (tsA !== tsB) {
+          return ordemBiblioteca === 'recente' ? tsB - tsA : tsA - tsB
+        }
+        return a.obra.titulo.localeCompare(b.obra.titulo)
       }
-      return a.obra.data_arquivamento.localeCompare(b.obra.data_arquivamento)
+      return a.obra.titulo.localeCompare(b.obra.titulo)
     })
 
   const resumoObraSelecionada = detalhes
@@ -2245,6 +2276,29 @@ function App() {
                     )
                     setResultadoFederado(resp)
                     setSaudeFontes(resp.saude_fontes)
+                    const vistosFed = new Set<string>()
+                    const unificados: ObraBuscaResultado[] = []
+                    for (const res of resp.relatorio.relatorio_federado.resultados) {
+                      const ext = res.metadados.identificadores_externos[0]
+                      if (!ext?.id_externo) continue
+                      const chave = `${res.fonte_id}:${ext.id_externo}`
+                      if (vistosFed.has(chave)) continue
+                      vistosFed.add(chave)
+                      unificados.push({
+                        fonte_id: res.fonte_id,
+                        obra_id_fonte: ext.id_externo,
+                        titulo: res.metadados.titulo_principal,
+                        autor: res.metadados.autores[0] ?? null,
+                        descricao: null,
+                        capa_url: res.metadados.capa_url ?? null,
+                      })
+                    }
+                    setObrasFonte(unificados)
+                    setObraFonteSelecionada(null)
+                    setCapitulosFonte([])
+                    setSelecionadosIds([])
+                    setFiltroFontesAtivas(null)
+                    carregarCapasResultados(unificados)
                   } catch (err) {
                     setMensagem(`Erro na pesquisa federada: ${String(err)}`)
                   } finally {
@@ -2305,69 +2359,6 @@ function App() {
                     </div>
                   )}
 
-                  {resultadoFederado.relatorio.relatorio_federado.resultados.length > 0 && (
-                    <div style={{ display: 'grid', gap: '0.45rem' }}>
-                      {resultadoFederado.relatorio.relatorio_federado.resultados.map((res, idx) => {
-                        const ext = res.metadados.identificadores_externos[0]
-                        const sug = resultadoFederado.relatorio.sugestoes_associacao.find(
-                          (s) => s.fonte_id === res.fonte_id && s.obra_id_fonte === ext?.id_externo,
-                        )
-                        return (
-                          <div
-                            key={`${res.fonte_id}-${ext?.id_externo ?? idx}`}
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              gap: '0.6rem',
-                              padding: '0.5rem 0.7rem',
-                              borderRadius: 8,
-                              border: '1px solid var(--border-subtle)',
-                              background: 'var(--bg-card)',
-                              flexWrap: 'wrap',
-                            }}
-                          >
-                            <div>
-                              <strong>{res.metadados.titulo_principal}</strong>{' '}
-                              <span className="mam-badge">{res.fonte_nome}</span>{' '}
-                              <span className="mam-badge">
-                                {Math.round((sug?.confianca ?? res.confianca) * 100)}%
-                              </span>
-                              {sug?.requer_confirmacao && (
-                                <span className="mam-badge" style={{ marginLeft: 4 }}>
-                                  ⚠ {tx('Revisar ambiguidade', 'Review ambiguity')}
-                                </span>
-                              )}
-                              <div className="mam-muted" style={{ fontSize: '0.78rem' }}>
-                                {tx('Procedência:', 'Provenance:')} {res.fonte_id}
-                                {ext?.id_externo ? ` (${ext.id_externo})` : ''}
-                                {sug?.evidencias?.length ? ` • ${sug.evidencias.join(', ')}` : ''}
-                              </div>
-                            </div>
-                            {ext?.id_externo && (
-                              <button
-                                type="button"
-                                className="mam-btn"
-                                onClick={() =>
-                                  handleSelecionarObraFonte({
-                                    fonte_id: res.fonte_id,
-                                    obra_id_fonte: ext.id_externo,
-                                    titulo: res.metadados.titulo_principal,
-                                    autor: res.metadados.autores[0] ?? null,
-                                    descricao: null,
-                                    capa_url: res.metadados.capa_url ?? null,
-                                  })
-                                }
-                              >
-                                {tx('Listar Capítulos (CBZ + SHA-256)', 'List Chapters (CBZ + SHA-256)')}
-                              </button>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
-
                   {resultadoFederado.resultados_offline.length > 0 && (
                     <div className="mam-muted" style={{ fontSize: '0.8rem' }}>
                       <strong>{tx('Índice Offline local:', 'Local Offline Index:')}</strong>{' '}
@@ -2422,7 +2413,7 @@ function App() {
               </div>
             </form>
 
-            <div className="mam-grid-2">
+            {!obraFonteSelecionada ? (
               <div className="mam-panel" style={{ position: 'relative' }}>
                 {(() => {
                   const fontesDisponiveis = Array.from(new Set(obrasFonte.map((o) => o.fonte_id)))
@@ -2495,140 +2486,160 @@ function App() {
                           })}
                         </div>
                       )}
-                      {resultadosVisiveis.map((o) => {
-                  const capaSrc = o.capa_url ? capasCache[o.capa_url] : undefined
-                  return (
-                    <div
-                      key={`${o.fonte_id}-${o.obra_id_fonte}`}
-                      className={`mam-row-card ${obraFonteSelecionada?.obra_id_fonte === o.obra_id_fonte ? 'mam-row-card-active' : ''}`}
-                      onClick={() => handleSelecionarObraFonte(o)}
-                    >
-                      <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'center', minWidth: 0 }}>
-                        {capaSrc && (
-                          <img
-                            src={capaSrc}
-                            alt={o.titulo}
-                            onError={() => {
-                              if (o.capa_url) {
-                                setCapasCache((prev) => {
-                                  const next = { ...prev }
-                                  delete next[o.capa_url!]
-                                  return next
-                                })
-                              }
-                            }}
-                            style={{ width: 40, height: 56, objectFit: 'cover', borderRadius: 6, flexShrink: 0 }}
-                          />
-                        )}
-                        <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, gap: '0.2rem' }}>
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.titulo}</span>
-                          {conectorBuscaAtivo === 'universal' && (
-                            <span style={{ fontSize: '0.72rem', opacity: 0.72 }}>
-                              Fonte: {o.fonte_id}
-                            </span>
-                          )}
+                      {resultadosVisiveis.length === 0 ? (
+                        <p className="mam-section-desc">
+                          {buscandoFonte
+                            ? tx('Buscando obras nas fontes...', 'Searching series across sources...')
+                            : tx('Pesquise uma obra para exibir os resultados em cards.', 'Search for a series to display results as cards.')}
+                        </p>
+                      ) : (
+                        <div className="mam-library-grid">
+                          {resultadosVisiveis.map((o) => {
+                            const capaSrc = o.capa_url ? capasCache[o.capa_url] : undefined
+                            return (
+                              <div
+                                key={`${o.fonte_id}-${o.obra_id_fonte}`}
+                                role="button"
+                                tabIndex={0}
+                                className="mam-library-card"
+                                onClick={() => handleSelecionarObraFonte(o)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault()
+                                    handleSelecionarObraFonte(o)
+                                  }
+                                }}
+                              >
+                                <div className="mam-library-card-cover">
+                                  {capaSrc ? (
+                                    <img
+                                      src={capaSrc}
+                                      alt={o.titulo}
+                                      onError={() => {
+                                        if (o.capa_url) {
+                                          setCapasCache((prev) => {
+                                            const next = { ...prev }
+                                            delete next[o.capa_url!]
+                                            return next
+                                          })
+                                        }
+                                      }}
+                                    />
+                                  ) : (
+                                    <span className="mam-section-desc">{tx('Sem capa', 'No cover')}</span>
+                                  )}
+                                </div>
+                                <div className="mam-library-card-body">
+                                  <strong className="mam-library-card-title">{o.titulo}</strong>
+                                  <div className="mam-library-card-meta">
+                                    <span className="mam-pill-badge">{formatarOrigemFonte(o.fonte_id, tx)}</span>
+                                  </div>
+                                </div>
+                              </div>
+                            )
+                          })}
                         </div>
-                      </div>
-                    </div>
-                  )
-                })}
+                      )}
                     </>
                   )
                 })()}
               </div>
-
+            ) : (
               <div className="mam-panel">
-                {obraFonteSelecionada ? (
-                  <>
-                    <div className="mam-section-header">
-                      <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', minWidth: 0 }}>
-                        {obraFonteSelecionada.capa_url && capasCache[obraFonteSelecionada.capa_url] && (
-                          <img
-                            src={capasCache[obraFonteSelecionada.capa_url]}
-                            alt={obraFonteSelecionada.titulo}
-                            style={{ width: 52, height: 74, objectFit: 'cover', borderRadius: 8, flexShrink: 0 }}
-                          />
-                        )}
-                        <strong>{obraFonteSelecionada.titulo}</strong>
-                      </div>
-                      <div className="mam-toolbar-row">
-                        {idiomasFonteDisponiveis.length > 0 && (
-                          <select
-                            className="mam-select"
-                            aria-label="Filtrar capítulos da fonte por idioma"
-                            value={filtroIdiomaFonte}
-                            onChange={(e) => {
-                              const novoIdioma = e.target.value
-                              setFiltroIdiomaFonte(novoIdioma)
-                              if (novoIdioma !== 'TODOS') {
-                                const permitidos = new Set(
-                                  capitulosFonte
-                                    .filter((c) => c.idioma === novoIdioma)
-                                    .map((c) => c.capitulo_id_fonte),
-                                )
-                                setSelecionadosIds((prev) =>
-                                  prev.filter((id) => permitidos.has(id)),
-                                )
-                              }
-                            }}
-                          >
-                            <option value="TODOS">LANG: Todos ({capitulosFonte.length})</option>
-                            {idiomasFonteDisponiveis.map((lang) => (
-                              <option key={lang} value={lang}>
-                                LANG: {lang} (
-                                {capitulosFonte.filter((c) => c.idioma === lang).length})
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        <button className="mam-btn" onClick={alternarSelecionarTodosCapitulos}>
-                          {capitulosFonteFiltrados.length > 0 &&
-                          capitulosFonteFiltrados.every((c) =>
-                            selecionadosIds.includes(c.capitulo_id_fonte),
-                          )
-                            ? 'Desmarcar Todas'
-                            : 'Selecionar Todas'}
-                        </button>
-                        <button
-                          className="mam-btn mam-btn-primary"
-                          onClick={handleArquivarSelecionados}
-                          disabled={selecionadosIds.length === 0}
-                        >
-                          Arquivar Selecionados ({selecionadosIds.length})
-                        </button>
-                      </div>
-                    </div>
-                    {carregandoCapitulosFonte ? (
-                      <p className="mam-section-desc">⏳ Carregando capítulos da obra...</p>
-                    ) : capitulosFonteFiltrados.length === 0 ? (
-                      <p className="mam-section-desc">
-                        Nenhum capítulo hospedado diretamente nesta fonte para os idiomas PT/ENG/JPN (esta obra pode possuir apenas links externos de editoras oficiais como MangaPlus/Viz). Use "+ Importar por Link / HTML" se desejar importar manualmente.
-                      </p>
-                    ) : (
-                      capitulosFonteFiltrados.map((c) => (
-                      <label key={c.capitulo_id_fonte} className="mam-row-card">
-                        <span style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                          <input
-                            type="checkbox"
-                            checked={selecionadosIds.includes(c.capitulo_id_fonte)}
-                            onChange={() => alternarCapituloSelecionado(c.capitulo_id_fonte)}
-                          />
-                          {c.idioma && <span className="mam-pill-badge">{c.idioma}</span>}
-                          <span>
-                            Cap. {c.numero ?? '?'} {c.titulo ? `— ${c.titulo}` : ''}
-                          </span>
-                        </span>
-                      </label>
-                    ))
+                <div className="mam-section-header">
+                  <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', minWidth: 0 }}>
+                    <button
+                      type="button"
+                      className="mam-btn"
+                      onClick={() => {
+                        setObraFonteSelecionada(null)
+                        setCapitulosFonte([])
+                        setSelecionadosIds([])
+                      }}
+                    >
+                      ← {tx('Voltar aos resultados', 'Back to results')}
+                    </button>
+                    {obraFonteSelecionada.capa_url && capasCache[obraFonteSelecionada.capa_url] && (
+                      <img
+                        src={capasCache[obraFonteSelecionada.capa_url]}
+                        alt={obraFonteSelecionada.titulo}
+                        style={{ width: 52, height: 74, objectFit: 'cover', borderRadius: 8, flexShrink: 0 }}
+                      />
                     )}
-                  </>
-                ) : (
+                    <strong>{obraFonteSelecionada.titulo}</strong>
+                  </div>
+                  <div className="mam-toolbar-row">
+                    {idiomasFonteDisponiveis.length > 0 && (
+                      <select
+                        className="mam-select"
+                        aria-label="Filtrar capítulos da fonte por idioma"
+                        value={filtroIdiomaFonte}
+                        onChange={(e) => {
+                          const novoIdioma = e.target.value
+                          setFiltroIdiomaFonte(novoIdioma)
+                          if (novoIdioma !== 'TODOS') {
+                            const permitidos = new Set(
+                              capitulosFonte
+                                .filter((c) => c.idioma === novoIdioma)
+                                .map((c) => c.capitulo_id_fonte),
+                            )
+                            setSelecionadosIds((prev) =>
+                              prev.filter((id) => permitidos.has(id)),
+                            )
+                          }
+                        }}
+                      >
+                        <option value="TODOS">LANG: Todos ({capitulosFonte.length})</option>
+                        {idiomasFonteDisponiveis.map((lang) => (
+                          <option key={lang} value={lang}>
+                            LANG: {lang} (
+                            {capitulosFonte.filter((c) => c.idioma === lang).length})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button className="mam-btn" onClick={alternarSelecionarTodosCapitulos}>
+                      {capitulosFonteFiltrados.length > 0 &&
+                      capitulosFonteFiltrados.every((c) =>
+                        selecionadosIds.includes(c.capitulo_id_fonte),
+                      )
+                        ? 'Desmarcar Todas'
+                        : 'Selecionar Todas'}
+                    </button>
+                    <button
+                      className="mam-btn mam-btn-primary"
+                      onClick={handleArquivarSelecionados}
+                      disabled={selecionadosIds.length === 0}
+                    >
+                      Arquivar Selecionados ({selecionadosIds.length})
+                    </button>
+                  </div>
+                </div>
+                {carregandoCapitulosFonte ? (
+                  <p className="mam-section-desc">⏳ Carregando capítulos da obra...</p>
+                ) : capitulosFonteFiltrados.length === 0 ? (
                   <p className="mam-section-desc">
-                    Pesquise e selecione uma obra para listar os capítulos disponíveis (clique novamente na obra para recolher).
+                    Nenhum capítulo hospedado diretamente nesta fonte para os idiomas PT/ENG/JPN (esta obra pode possuir apenas links externos de editoras oficiais como MangaPlus/Viz). Use "+ Importar por Link / HTML" se desejar importar manualmente.
                   </p>
+                ) : (
+                  capitulosFonteFiltrados.map((c) => (
+                    <label key={c.capitulo_id_fonte} className="mam-row-card">
+                      <span style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                        <input
+                          type="checkbox"
+                          checked={selecionadosIds.includes(c.capitulo_id_fonte)}
+                          onChange={() => alternarCapituloSelecionado(c.capitulo_id_fonte)}
+                        />
+                        {c.idioma && <span className="mam-pill-badge">{c.idioma}</span>}
+                        <span>
+                          Cap. {c.numero ?? '?'} {c.titulo ? `— ${c.titulo}` : ''}
+                        </span>
+                      </span>
+                    </label>
+                  ))
                 )}
               </div>
-            </div>
+            )}
           </>
         )}
 
@@ -3676,6 +3687,33 @@ function App() {
                   >
                     {opcoesAvancadasImportacao ? '▾ Ocultar Opções Avançadas' : '▸ Opções Avançadas'}
                   </button>
+                  {janelaAssistidaAtiva && (
+                    <div
+                      className="mam-toolbar-row"
+                      style={{
+                        marginTop: '0.55rem',
+                        padding: '0.5rem 0.7rem',
+                        borderRadius: 8,
+                        border: '1px solid var(--border-accent)',
+                        background: 'var(--bg-card)',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <span style={{ fontSize: '0.82rem' }}>
+                        🧭 {tx('Janela Assistida ativa — este popup permanecerá aberto até concluir ou cancelar.', 'Assisted Window active — this popup stays open until finished or cancelled.')}
+                      </span>
+                      <button
+                        type="button"
+                        className="mam-btn mam-btn-danger"
+                        onClick={async () => {
+                          await mamApi.browserFecharJanelaAssistida().catch(() => {})
+                          setJanelaAssistidaAtiva(false)
+                        }}
+                      >
+                        ✕ {tx('Cancelar Janela Assistida', 'Cancel Assisted Window')}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {opcoesAvancadasImportacao && (
@@ -3688,7 +3726,8 @@ function App() {
                           onClick={async () => {
                             try {
                               await mamApi.browserAbrirJanelaAssistida(extUrl.trim())
-                              setMensagem('Janela Assistida aberta. Carregue a página/verificação e clique em "Capturar da Janela".')
+                              setJanelaAssistidaAtiva(true)
+                              setMensagem('Janela Assistida aberta. Navegue até o capítulo e clique em "Ensinar caminho até o capítulo" ou "Capturar".')
                             } catch (err) {
                               setMensagem(`Erro ao abrir janela assistida: ${String(err)}`)
                             }
@@ -3869,6 +3908,33 @@ function App() {
                   >
                     {opcoesAvancadasImportacao ? '▾ Ocultar Opções Avançadas' : '▸ Opções Avançadas'}
                   </button>
+                  {janelaAssistidaAtiva && (
+                    <div
+                      className="mam-toolbar-row"
+                      style={{
+                        marginTop: '0.55rem',
+                        padding: '0.5rem 0.7rem',
+                        borderRadius: 8,
+                        border: '1px solid var(--border-accent)',
+                        background: 'var(--bg-card)',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <span style={{ fontSize: '0.82rem' }}>
+                        🧭 {tx('Janela Assistida ativa — este popup permanecerá aberto até concluir ou cancelar.', 'Assisted Window active — this popup stays open until finished or cancelled.')}
+                      </span>
+                      <button
+                        type="button"
+                        className="mam-btn mam-btn-danger"
+                        onClick={async () => {
+                          await mamApi.browserFecharJanelaAssistida().catch(() => {})
+                          setJanelaAssistidaAtiva(false)
+                        }}
+                      >
+                        ✕ {tx('Cancelar Janela Assistida', 'Cancel Assisted Window')}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {opcoesAvancadasImportacao && (

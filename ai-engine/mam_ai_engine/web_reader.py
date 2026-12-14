@@ -319,6 +319,8 @@ def _wait_spa_settle(cdp: _CdpClient, check_js: str, max_wait_s: float = 8.0) ->
 
 def _lang_aliases(preferred_lang: str) -> list[str]:
     norm = (preferred_lang or "pt-br").strip().lower()
+    if norm in ("all", "todos", "todas", "any"):
+        return ["all languages", "all", "todos", "todas", "todas as línguas"]
     if norm in ("pt", "pt-br", "pt_br", "portuguese"):
         return ["portuguese (br)", "pt-br", "português", "portuguese", "br", "pt"]
     if norm in ("en", "eng", "english"):
@@ -350,8 +352,8 @@ def _select_preferred_language(cdp: _CdpClient, preferred_lang: str) -> bool:
             }}
           }}
         }}
-        const triggers = Array.from(document.querySelectorAll('button.select, [aria-haspopup="menu"], [class*="lang"] button'));
-        const langBtn = triggers.find(b => /lang|idioma/i.test(b.textContent || '') || /english|portuguese|japanese/i.test(b.textContent || ''));
+        const triggers = Array.from(document.querySelectorAll('button.select, [aria-haspopup="menu"], [aria-haspopup="listbox"], [aria-haspopup="true"], [class*="lang"] button, [class*="language"] button, .dropdown-toggle'));
+        const langBtn = triggers.find(b => /lang|idioma|all languages|english|portuguese|japanese|spanish/i.test(b.textContent || ''));
         if (!langBtn) return 'none';
         if (matches(langBtn.textContent)) return 'selected';
         langBtn.click();
@@ -828,6 +830,43 @@ def _validar_url_externa_ssrf(url: str) -> None:
             pass
 
 
+def _replay_discovery_steps(cdp: _CdpClient, memory_hints: dict[str, Any] | None) -> bool:
+    """Reproduz passos aprendidos na Janela Assistida (cliques em dropdowns/abas/divs)."""
+    passos = (memory_hints or {}).get("passos_descoberta") or []
+    if not isinstance(passos, list) or not passos:
+        return False
+    executou = False
+    for passo in passos[:8]:
+        if not isinstance(passo, dict):
+            continue
+        seletor = str(passo.get("seletor") or "").strip()
+        texto = str(passo.get("texto_alvo") or "").strip()
+        if not seletor and not texto:
+            continue
+        sel_js = json.dumps(seletor)
+        txt_js = json.dumps(texto.lower())
+        clicou = cdp.eval_js(
+            f"""
+            const sel = {sel_js};
+            const txt = {txt_js};
+            let el = sel ? document.querySelector(sel) : null;
+            if (!el && txt) {{
+              el = Array.from(document.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="option"], li'))
+                .find(n => (n.textContent || '').toLowerCase().trim().includes(txt));
+            }}
+            if (el) {{
+              el.click();
+              return true;
+            }}
+            return false;
+            """
+        )
+        if clicou:
+            executou = True
+            time.sleep(0.55)
+    return executou
+
+
 def discover_work_chapters(
     url: str,
     preferred_lang: str = "pt-br",
@@ -847,6 +886,7 @@ def discover_work_chapters(
             "document.querySelectorAll('a[href*=\"chapter\"], a[href*=\"capitulo\"], .title-detail__row-link').length > 0",
             max_wait_s=9.0,
         )
+        _replay_discovery_steps(cdp, memory_hints)
         selecionou_pref = _select_preferred_language(cdp, preferred_lang)
         titulo_obra, capa_url, paginas_varridas, capitulos = _collect_paginated_chapters(
             cdp, url, max_pages=max_pages
@@ -937,16 +977,18 @@ def extract_chapter_pages(
             max_wait_s=9.0,
         )
 
-        # Se a página carregou as URLs do capítulo via JSON/AJAX (ex.: MangaFire), extrai direto
+        # Se a página carregou as URLs do capítulo via JSON/AJAX (ex.: MangaFire), só retorna direto
+        # quando houver um lote consistente (>= 8 páginas); casos com 2-3 URLs (ex.: capas/previews)
+        # seguem para o scroll completo do leitor para evitar truncar capítulos grandes (35+ páginas).
         json_bodies_init = _collect_json_network_bodies(cdp) + _collect_inline_script_json_bodies(cdp)
-        if json_bodies_init:
-            imgs_json = _extract_images_from_json_bodies(json_bodies_init)
-            if len(imgs_json) >= 3:
-                return {
-                    "url": url,
-                    "total_paginas": len(imgs_json),
-                    "urls_imagens": imgs_json,
-                }
+        imgs_json_init = _extract_images_from_json_bodies(json_bodies_init) if json_bodies_init else []
+        if len(imgs_json_init) >= 8:
+            return {
+                "url": url,
+                "total_paginas": len(imgs_json_init),
+                "paginas": imgs_json_init,
+                "urls_imagens": imgs_json_init,
+            }
 
         # Tenta alternar para Long Strip caso o leitor tenha botão visível
         cdp.eval_js(
@@ -1044,6 +1086,8 @@ def extract_chapter_pages(
             json_bodies = _collect_json_network_bodies(cdp) + _collect_inline_script_json_bodies(cdp)
             if json_bodies:
                 urls_ordenadas = _extract_images_from_json_bodies(json_bodies)
+            elif imgs_json_init:
+                urls_ordenadas = imgs_json_init
 
         if not urls_ordenadas:
             canvas_urls = cdp.eval_js(
@@ -1056,7 +1100,12 @@ def extract_chapter_pages(
             ) or []
             urls_ordenadas = [str(u) for u in canvas_urls if u]
 
-        return {"url": url, "paginas": urls_ordenadas}
+        return {
+            "url": url,
+            "total_paginas": len(urls_ordenadas),
+            "paginas": urls_ordenadas,
+            "urls_imagens": urls_ordenadas,
+        }
 
 
 def search_works_cdp(url_busca: str, conector_id: str = "mangafire") -> list[dict[str, Any]]:
@@ -1092,12 +1141,28 @@ def search_works_cdp(url_busca: str, conector_id: str = "mangafire") -> list[dic
             """
             const seen = new Set();
             const out = [];
-            const badges = new Set(['manga', 'manhua', 'manhwa', 'one-shot', 'oneshot', 'novel', 'doujinshi', 'webtoon']);
+            const badges = new Set(['manga', 'mangá', 'mangás', 'mangas', 'manhua', 'manhwa', 'one-shot', 'oneshot', 'novel', 'doujinshi', 'webtoon', 'cancel reply', 'reply', 'read more', 'view all', 'home', 'all']);
             const cleanText = (el) => {
               if (!el) return '';
               const clone = el.cloneNode(true);
               clone.querySelectorAll('span, small, time, .type, .badge, .chap, .volume, i, svg').forEach(n => n.remove());
               return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+            };
+            const pickImgUrl = (img) => {
+              if (!img) return null;
+              const cands = [
+                img.getAttribute('data-src'),
+                img.getAttribute('data-lazy-src'),
+                img.getAttribute('data-original'),
+                img.getAttribute('data-url'),
+                (img.getAttribute('srcset') || '').split(',')[0].trim().split(' ')[0],
+                img.currentSrc,
+                img.src,
+              ];
+              for (const u of cands) {
+                if (u && /^https?:\\/\\//i.test(u.trim())) return u.trim();
+              }
+              return null;
             };
             const sugLinks = Array.from(document.querySelectorAll('.suggestions a[href*="/manga/"], .search-suggestions a[href*="/manga/"]'));
             const scope = document.querySelector('.original.card-lg, .manga-list, .search-results, main, #main') || document;
@@ -1105,12 +1170,19 @@ def search_works_cdp(url_busca: str, conector_id: str = "mangafire") -> list[dic
               ? sugLinks
               : Array.from(scope.querySelectorAll('a[href*="/title/"], a[href*="/manga/"], a[href*="/series/"], a[href*="/comic/"], a[href*="/book/"]'));
             for (const a of links) {
-              const href = (a.href || '').split('?')[0].split('#')[0];
+              const rawHref = a.href || '';
+              if (rawHref.includes('#respond') || rawHref.includes('#comment')) continue;
+              if (scope === document && a.closest('header, nav, footer, aside, .sidebar, #sidebar, #comments, .comments-area')) continue;
+              const href = rawHref.split('?')[0].split('#')[0];
               if (!href || href.includes('/chapter') || href.includes('/read/') || seen.has(href)) continue;
-              const card = a.closest('article, .unit, .card, .manga-card, li') || a.parentElement || a;
-              const img = card.querySelector('img');
+              try {
+                const segs = new URL(href).pathname.split('/').filter(Boolean);
+                if (segs.length < 2) continue;
+              } catch { continue; }
+              const card = a.closest('article, .unit, .card, .manga-card, .page-item-detail, .bsx, .utao, li') || a.parentElement || a;
+              const img = card.querySelector('img') || a.querySelector('img');
               const candidatos = [
-                card.querySelector('.info > a, .manga-title a, .title a, h3, h2, .title, .name'),
+                card.querySelector('.info > a, .manga-title a, .post-title a, .title a, h3 a, h2 a, h3, h2, .title, .name'),
                 a
               ];
               let titulo = '';
@@ -1132,7 +1204,7 @@ def search_works_cdp(url_busca: str, conector_id: str = "mangafire") -> list[dic
               out.push({
                 obra_id_fonte: href,
                 titulo,
-                capa_url: img ? (img.currentSrc || img.getAttribute('data-src') || img.src || null) : null
+                capa_url: pickImgUrl(img)
               });
               if (out.length >= 20) break;
             }

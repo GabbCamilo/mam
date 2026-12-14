@@ -278,6 +278,7 @@ export interface ObraResumo {
   total_capitulos: number
   capa_data_url?: string | null
   capas_grupo?: string[]
+  ultima_atualizacao?: string
 }
 
 export interface DownloadLogItem {
@@ -462,6 +463,8 @@ export const mamApi = {
     }),
   browserAbrirJanelaAssistida: (url: string) =>
     invoke<void>('browser_abrir_janela_assistida', { url }),
+  browserFecharJanelaAssistida: () =>
+    invoke<void>('browser_fechar_janela_assistida'),
   browserCapturarJanelaAssistida: () =>
     invoke<CapturaJanelaAssistida>('browser_capturar_janela_assistida'),
   browserEnsinarPadraoCapitulo: (urlObra: string) =>

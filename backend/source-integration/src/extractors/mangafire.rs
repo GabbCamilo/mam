@@ -64,16 +64,20 @@ impl ExtratorSite for MangaFireExtractor {
                         if let Some(paginas_container) =
                             crate::extractors::extrair_urls_imagens_de_container_leitor(&html)
                         {
-                            return Ok(paginas_container);
+                            if paginas_container.len() >= 6 {
+                                return Ok(paginas_container);
+                            }
+                            paginas_estaticas = paginas_container;
+                        } else {
+                            paginas_estaticas = extrair_urls_imagens_html(&html);
                         }
-                        paginas_estaticas = extrair_urls_imagens_html(&html);
                     }
                 }
             }
             if let Ok(paginas_cdp) =
                 crate::extractors::smart_extract_pages_via_ai_engine(url).await
             {
-                if !paginas_cdp.is_empty() {
+                if paginas_cdp.len() > paginas_estaticas.len() || (!paginas_cdp.is_empty() && paginas_estaticas.len() < 6) {
                     return Ok(paginas_cdp);
                 }
             }

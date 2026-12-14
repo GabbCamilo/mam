@@ -243,6 +243,7 @@ impl DiscoveryOrchestrator {
         query.autor = interpretacao.autor.clone();
         query.identificador_externo = interpretacao.identificador_externo.clone();
         query.fontes_filtradas = fontes_selecionadas.clone();
+        query.incluir_web_cdp = true;
 
         let relatorio_federado = FederatedSearchEngine::pesquisar(
             &query,

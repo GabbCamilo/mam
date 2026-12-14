@@ -581,6 +581,34 @@ impl Database {
         Ok(mapa)
     }
 
+    pub async fn obter_ultima_atualizacao_por_obra(
+        &self,
+    ) -> DbResult<std::collections::HashMap<String, DateTime<Utc>>> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare(
+            "SELECT obra_id, MAX(data_arquivamento) FROM capitulos GROUP BY obra_id",
+        )?;
+        let mut mapa = std::collections::HashMap::new();
+        let rows = stmt.query_map([], |row| {
+            let obra_id: String = row.get(0)?;
+            let dt_raw: Option<String> = row.get(1)?;
+            Ok((obra_id, dt_raw))
+        })?;
+        for item in rows {
+            let (id, dt_raw) = item?;
+            if let Some(raw) = dt_raw {
+                if let Ok(dt) = DateTime::parse_from_rfc3339(&raw) {
+                    mapa.insert(id, dt.with_timezone(&Utc));
+                } else if let Ok(naive) =
+                    chrono::NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%d %H:%M:%S")
+                {
+                    mapa.insert(id, DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc));
+                }
+            }
+        }
+        Ok(mapa)
+    }
+
     /// Lista registros de histórico por tipo (`download`, `exclusao`, etc.) do mais recente ao mais antigo.
     pub async fn listar_historico_por_tipo(
         &self,

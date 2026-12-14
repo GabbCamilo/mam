@@ -333,10 +333,10 @@ pub async fn source_buscar_obras_por_conector(
                     && s.id != "mangax"
                     && (s.api_busca.is_some() || s.url_busca.is_some())
             })
-            .take(5)
         {
             let q = consulta.clone();
             set.spawn(async move {
+                let inicio = std::time::Instant::now();
                 if let Some(ref api_cfg) = site.api_busca {
                     if let Ok(obras) =
                         mam_source_integration::api_executor::ExecutorApiConector::buscar(
@@ -345,6 +345,8 @@ pub async fn source_buscar_obras_por_conector(
                         .await
                     {
                         if !obras.is_empty() {
+                            mam_source_integration::health_monitor::SourceHealthMonitor::global()
+                                .registrar_sucesso(&site.id, inicio.elapsed().as_millis() as u64);
                             return obras;
                         }
                     }
@@ -352,16 +354,31 @@ pub async fn source_buscar_obras_por_conector(
                 if site.url_busca.is_none() {
                     return Vec::new();
                 }
-                tokio::time::timeout(
+                let res = tokio::time::timeout(
                     std::time::Duration::from_secs(35),
                     mam_source_integration::connectors::GerenciadorConectores::buscar_obras_via_cdp(
                         &site, &q,
                     ),
                 )
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or_default()
+                .await;
+                let lat = inicio.elapsed().as_millis() as u64;
+                match res {
+                    Ok(Ok(obras)) => {
+                        mam_source_integration::health_monitor::SourceHealthMonitor::global()
+                            .registrar_sucesso(&site.id, lat);
+                        obras
+                    }
+                    Ok(Err(e)) => {
+                        mam_source_integration::health_monitor::SourceHealthMonitor::global()
+                            .registrar_falha(&site.id, lat, &e.to_string(), false);
+                        Vec::new()
+                    }
+                    Err(_) => {
+                        mam_source_integration::health_monitor::SourceHealthMonitor::global()
+                            .registrar_falha(&site.id, lat, "Timeout CDP após 35s", false);
+                        Vec::new()
+                    }
+                }
             });
         }
 
@@ -499,6 +516,15 @@ pub async fn source_pesquisa_federada(
     let mut cat = mam_source_integration::connectors::GerenciadorConectores::carregar(Some(raiz));
     aplicar_preferencias_conectores(&library_manager, &mut cat).await;
     for site in &cat.sites {
+        if site.id == "mangadex" {
+            if !site.habilitado {
+                let _ = registry.definir_estado(
+                    "mangadex",
+                    mam_source_integration::registry::SourceState::Desativada,
+                );
+            }
+            continue;
+        }
         let contrato = mam_source_integration::registry::SourceContract::from_conector_config(site);
         let _ = registry.registrar_contrato(contrato);
     }
@@ -1183,6 +1209,8 @@ pub struct ObraResumo {
     pub capa_data_url: Option<String>,
     #[serde(default)]
     pub capas_grupo: Vec<String>,
+    #[serde(default)]
+    pub ultima_atualizacao: String,
 }
 
 /// Lista todas as obras da Biblioteca com total de capítulos e capa local em destaque.
@@ -1195,11 +1223,21 @@ pub async fn library_listar_obras_resumo(
         .contar_capitulos_por_obra()
         .await
         .map_err(|e| e.to_string())?;
+    let ultimas_atualizacoes = db
+        .obter_ultima_atualizacao_por_obra()
+        .await
+        .unwrap_or_default();
     let raiz = library_manager.raiz();
 
     let mut resumos = Vec::with_capacity(obras.len());
     for obra in obras {
         let total_capitulos = contagens.get(&obra.id.to_string()).copied().unwrap_or(0);
+        let ultima_atualizacao = ultimas_atualizacoes
+            .get(&obra.id.to_string())
+            .copied()
+            .map(|dt_cap| dt_cap.max(obra.data_arquivamento))
+            .unwrap_or(obra.data_arquivamento)
+            .to_rfc3339();
         let cover_path = raiz.join(obra.caminho_relativo.as_str()).join("cover.jpg");
         let capa_local_valida = if cover_path.is_file() {
             let path_clone = cover_path.clone();
@@ -1304,6 +1342,7 @@ pub async fn library_listar_obras_resumo(
             total_capitulos,
             capa_data_url,
             capas_grupo,
+            ultima_atualizacao,
         });
     }
     Ok(resumos)

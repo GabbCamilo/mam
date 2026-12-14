@@ -363,6 +363,7 @@ async fn processar_conexao(
                         html_obra: req.html_obra.as_deref(),
                         url_capitulo: &req.url_capitulo,
                         html_capitulo: req.html_capitulo.as_deref(),
+                        passos_descoberta: Vec::new(),
                     },
                 ) {
                     Ok(cfg) => (

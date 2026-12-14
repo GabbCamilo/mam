@@ -494,6 +494,126 @@ fn mesmo_host(a: &str, b: &str) -> bool {
     !ha.is_empty() && ha == hb
 }
 
+static RECEPTOR_ENSINO_ASSISTIDO: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
+
+#[derive(serde::Deserialize)]
+struct PayloadEnsinoAssistido {
+    nonce: String,
+    url_obra: String,
+    url_capitulo: String,
+    #[serde(default)]
+    passos: Vec<mam_source_integration::connectors::PassoDescoberta>,
+    #[serde(default)]
+    html_capitulo: Option<String>,
+}
+
+fn garantir_receptor_ensino_assistido(app: tauri::AppHandle) -> (u16, String) {
+    RECEPTOR_ENSINO_ASSISTIDO
+        .get_or_init(|| {
+            use std::io::{Read, Write};
+            use std::net::TcpListener;
+            use std::time::{SystemTime, UNIX_EPOCH};
+
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind receptor ensino");
+            let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+            let nonce = format!(
+                "mam-teach-{}",
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(1)
+            );
+            let nonce_clone = nonce.clone();
+
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let app_ref = app.clone();
+                    let expected_nonce = nonce_clone.clone();
+                    std::thread::spawn(move || {
+                        let mut stream = stream;
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 8192];
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                        while let Ok(n) = stream.read(&mut tmp) {
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let headers = String::from_utf8_lossy(&buf[..hdr_end]);
+                                if headers.starts_with("OPTIONS ") {
+                                    let _ = stream.write_all(
+                                        b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: 0\r\n\r\n",
+                                    );
+                                    return;
+                                }
+                                let content_len = headers
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                            v.trim().parse::<usize>().ok()
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .unwrap_or(0);
+                                let body_start = hdr_end + 4;
+                                if buf.len() >= body_start + content_len {
+                                    break;
+                                }
+                            }
+                            if buf.len() > 4 * 1024 * 1024 {
+                                break;
+                            }
+                        }
+                        let raw = String::from_utf8_lossy(&buf);
+                        let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                        let ok = if let Ok(payload) = serde_json::from_str::<PayloadEnsinoAssistido>(body) {
+                            if payload.nonce == expected_nonce {
+                                if let Some(lib_mgr) = app_ref.try_state::<Arc<LibraryManager>>() {
+                                    let html_obra = sessao_janela_assistida()
+                                        .try_lock()
+                                        .ok()
+                                        .and_then(|s| s.html_obra.clone());
+                                    if let Ok(cfg) = mam_source_integration::connectors::GerenciadorConectores::aprender_de_sessao(
+                                        lib_mgr.raiz(),
+                                        mam_source_integration::connectors::EntradaAprendizadoSessao {
+                                            url_obra: &payload.url_obra,
+                                            html_obra: html_obra.as_deref(),
+                                            url_capitulo: &payload.url_capitulo,
+                                            html_capitulo: payload.html_capitulo.as_deref(),
+                                            passos_descoberta: payload.passos,
+                                        },
+                                    ) {
+                                        let _ = app_ref.emit("assisted-window://learned", &cfg);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        let resp = if ok {
+                            "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}"
+                        } else {
+                            "HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"ok\":false}"
+                        };
+                        let _ = stream.write_all(resp.as_bytes());
+                    });
+                }
+            });
+            (port, nonce)
+        })
+        .clone()
+}
+
 #[tauri::command]
 async fn browser_abrir_janela_assistida(
     app: tauri::AppHandle,
@@ -512,10 +632,105 @@ async fn browser_abrir_janela_assistida(
         return Ok(());
     }
 
+    let (teach_port, teach_nonce) = garantir_receptor_ensino_assistido(app.clone());
+    let init_script = format!(
+        r#"
+        (() => {{
+          if (window.__mamAssistidoInit) return;
+          window.__mamAssistidoInit = true;
+          const ORIGIN_KEY = 'mam_teach_origin_url';
+          const STEPS_KEY = 'mam_teach_steps';
+          if (!sessionStorage.getItem(ORIGIN_KEY)) {{
+            sessionStorage.setItem(ORIGIN_KEY, location.href);
+          }}
+          const getSteps = () => {{
+            try {{ return JSON.parse(sessionStorage.getItem(STEPS_KEY) || '[]'); }} catch {{ return []; }}
+          }};
+          const buildSelector = (el) => {{
+            if (!el || !el.tagName) return '';
+            if (el.id) return '#' + CSS.escape(el.id);
+            const parts = [];
+            let cur = el;
+            for (let i = 0; i < 3 && cur && cur.tagName && cur.tagName !== 'BODY'; i++) {{
+              let seg = cur.tagName.toLowerCase();
+              const cls = typeof cur.className === 'string'
+                ? cur.className.trim().split(/\s+/).filter(c => c && !/active|open|show|hover|focus/i.test(c)).slice(0, 2)
+                : [];
+              if (cls.length) seg += '.' + cls.map(c => CSS.escape(c)).join('.');
+              parts.unshift(seg);
+              cur = cur.parentElement;
+            }}
+            return parts.join(' > ');
+          }};
+          document.addEventListener('click', (ev) => {{
+            const target = ev.target && ev.target.closest ? ev.target.closest('button, a, [role="button"], [role="menuitem"], [role="option"], li, div') : ev.target;
+            if (!target || target.closest('#mam-teach-overlay')) return;
+            const seletor = buildSelector(target);
+            const texto = (target.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+            if (!seletor) return;
+            const steps = getSteps();
+            steps.push({{ seletor, texto_alvo: texto || null, tipo: 'click' }});
+            sessionStorage.setItem(STEPS_KEY, JSON.stringify(steps.slice(-15)));
+            const badge = document.getElementById('mam-teach-count');
+            if (badge) badge.textContent = String(Math.min(steps.length, 15));
+          }}, true);
+
+          const mountOverlay = () => {{
+            if (!document.body || document.getElementById('mam-teach-overlay')) return;
+            const wrap = document.createElement('div');
+            wrap.id = 'mam-teach-overlay';
+            wrap.style.cssText = 'position:fixed;top:14px;right:14px;z-index:2147483647;font-family:Segoe UI,system-ui,sans-serif;';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.style.cssText = 'display:flex;align-items:center;gap:8px;padding:9px 14px;border-radius:10px;border:1px solid rgba(56,189,248,0.55);background:rgba(15,23,42,0.92);color:#f8fafc;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.45);backdrop-filter:blur(8px);';
+            btn.innerHTML = '<span>🎓 Ensinar caminho até o capítulo</span><span id="mam-teach-count" style="background:#0284c7;color:#fff;border-radius:999px;padding:1px 7px;font-size:11px;">' + getSteps().length + '</span>';
+            btn.onclick = async () => {{
+              btn.disabled = true;
+              const orig = btn.innerHTML;
+              btn.textContent = '⏳ Salvando caminho...';
+              try {{
+                const resp = await fetch('http://127.0.0.1:{teach_port}/teach', {{
+                  method: 'POST',
+                  headers: {{ 'Content-Type': 'application/json' }},
+                  body: JSON.stringify({{
+                    nonce: '{teach_nonce}',
+                    url_obra: sessionStorage.getItem(ORIGIN_KEY) || location.href,
+                    url_capitulo: location.href,
+                    passos: getSteps(),
+                    html_capitulo: document.documentElement ? document.documentElement.outerHTML : ''
+                  }})
+                }});
+                if (resp.ok) {{
+                  btn.textContent = '✅ Caminho aprendido!';
+                  sessionStorage.setItem(STEPS_KEY, '[]');
+                  setTimeout(() => {{ btn.innerHTML = orig; btn.disabled = false; }}, 2200);
+                }} else {{
+                  btn.textContent = '❌ Erro ao ensinar';
+                  setTimeout(() => {{ btn.innerHTML = orig; btn.disabled = false; }}, 2000);
+                }}
+              }} catch {{
+                btn.textContent = '❌ Falha local';
+                setTimeout(() => {{ btn.innerHTML = orig; btn.disabled = false; }}, 2000);
+              }}
+            }};
+            wrap.appendChild(btn);
+            document.body.appendChild(wrap);
+          }};
+          if (document.readyState === 'loading') {{
+            document.addEventListener('DOMContentLoaded', mountOverlay);
+          }} else {{
+            mountOverlay();
+          }}
+        }})();
+        "#
+    );
+
     let app_handle = app.clone();
+    let app_evt = app.clone();
     tauri::WebviewWindowBuilder::new(&app, "mam-assistido", tauri::WebviewUrl::External(parsed))
         .title("MAM — Navegador Assistido (Auto-captura ativa)")
         .inner_size(1120.0, 820.0)
+        .initialization_script(&init_script)
         .on_page_load(move |win, payload| {
             if payload.event() != tauri::webview::PageLoadEvent::Finished {
                 return;
@@ -551,6 +766,7 @@ async fn browser_abrir_janela_assistida(
                                         html_obra: s.html_obra.as_deref(),
                                         url_capitulo: &cap.url,
                                         html_capitulo: Some(&cap.html),
+                                        passos_descoberta: Vec::new(),
                                     },
                                 ) {
                                     aprendizado_emit = Some(cfg);
@@ -573,6 +789,25 @@ async fn browser_abrir_janela_assistida(
         })
         .build()
         .map_err(|e| format!("Falha ao abrir janela assistida: {}", e))?;
+    if let Some(win) = app.get_webview_window("mam-assistido") {
+        win.on_window_event(move |event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+            ) {
+                let _ = app_evt.emit("assisted-window://closed", ());
+            }
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn browser_fechar_janela_assistida(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("mam-assistido") {
+        let _ = existing.close();
+    }
+    let _ = app.emit("assisted-window://closed", ());
     Ok(())
 }
 
@@ -748,6 +983,7 @@ async fn browser_ensinar_padrao_capitulo(
             html_obra: html_obra.as_deref(),
             url_capitulo: url_atual.as_str(),
             html_capitulo: html_cap.as_deref(),
+            passos_descoberta: Vec::new(),
         },
     )
     .map_err(|e| e.to_string())
@@ -1244,6 +1480,7 @@ pub fn run() {
       source_obter_capa,
       source_descobrir_por_link,
       browser_abrir_janela_assistida,
+      browser_fechar_janela_assistida,
       browser_capturar_janela_assistida,
       browser_ensinar_padrao_capitulo,
       source_pausar_operacao,

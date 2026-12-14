@@ -46,6 +46,19 @@ fn formato_json_padrao() -> String {
     "json".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PassoDescoberta {
+    pub seletor: String,
+    #[serde(default)]
+    pub texto_alvo: Option<String>,
+    #[serde(default = "tipo_passo_padrao")]
+    pub tipo: String,
+}
+
+fn tipo_passo_padrao() -> String {
+    "click".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConectorSiteConfig {
     pub id: String,
@@ -80,6 +93,8 @@ pub struct ConectorSiteConfig {
     pub estrategia_descoberta: Option<String>,
     #[serde(default = "habilitado_padrao")]
     pub habilitado: bool,
+    #[serde(default)]
+    pub passos_descoberta: Vec<PassoDescoberta>,
 }
 
 fn habilitado_padrao() -> bool {
@@ -130,6 +145,7 @@ pub struct EntradaAprendizadoSessao<'a> {
     pub html_obra: Option<&'a str>,
     pub url_capitulo: &'a str,
     pub html_capitulo: Option<&'a str>,
+    pub passos_descoberta: Vec<PassoDescoberta>,
 }
 
 fn eh_segmento_numerico(seg: &str) -> bool {
@@ -514,6 +530,7 @@ impl GerenciadorConectores {
                 html_obra: None,
                 url_capitulo,
                 html_capitulo: None,
+                passos_descoberta: Vec::new(),
             },
         )
     }
@@ -612,6 +629,9 @@ impl GerenciadorConectores {
                         site.seletores_imagem.insert(0, sel.clone());
                     }
                 }
+                if !entrada.passos_descoberta.is_empty() {
+                    site.passos_descoberta = entrada.passos_descoberta.clone();
+                }
                 atualizado = Some(site.clone());
                 break;
             }
@@ -648,6 +668,7 @@ impl GerenciadorConectores {
                     headers_imagem: Some(HashMap::from([("Referer".to_string(), format!("https://{}/", host))])),
                     estrategia_descoberta: Some("auto".to_string()),
                     habilitado: true,
+                    passos_descoberta: entrada.passos_descoberta.clone(),
                 };
                 catalogo.sites.push(novo.clone());
                 novo
@@ -907,6 +928,7 @@ mod tests {
                     headers_imagem: None,
                     estrategia_descoberta: None,
                     habilitado: false,
+                    passos_descoberta: Vec::new(),
                 },
                 ConectorSiteConfig {
                     id: "learned-custom".to_string(),
@@ -926,6 +948,7 @@ mod tests {
                     headers_imagem: None,
                     estrategia_descoberta: None,
                     habilitado: true,
+                    passos_descoberta: Vec::new(),
                 },
             ],
         };

@@ -185,57 +185,44 @@ impl Fonte for MangaDexFonte {
         &self,
         obra_id_fonte: &str,
     ) -> Result<Vec<CapituloEncontrado>, FonteError> {
-        let resp = self
-            .enviar_com_retry(|| {
-                self.client
-                    .get(format!("{}/manga/{}/feed", API_BASE, obra_id_fonte))
-                    .query(&[
-                        ("limit", "100"),
-                        ("order[chapter]", "asc"),
-                        ("includeExternalUrl", "0"),
-                        ("translatedLanguage[]", "pt-br"),
-                        ("translatedLanguage[]", "en"),
-                        ("translatedLanguage[]", "ja"),
-                    ])
-            })
-            .await?;
+        let mut todos_brutos: Vec<FeedItem> = Vec::new();
+        for page in 0..5 {
+            let offset = (page * 100).to_string();
+            let resp = self
+                .enviar_com_retry(|| {
+                    self.client
+                        .get(format!("{}/manga/{}/feed", API_BASE, obra_id_fonte))
+                        .query(&[
+                            ("limit", "100"),
+                            ("offset", offset.as_str()),
+                            ("order[chapter]", "asc"),
+                            ("includeExternalUrl", "0"),
+                            ("translatedLanguage[]", "pt-br"),
+                            ("translatedLanguage[]", "en"),
+                            ("translatedLanguage[]", "ja"),
+                        ])
+                })
+                .await?;
 
-        if !resp.status().is_success() {
-            return Err(FonteError::Rede(format!("HTTP {}", resp.status())));
+            if !resp.status().is_success() {
+                if todos_brutos.is_empty() {
+                    return Err(FonteError::Rede(format!("HTTP {}", resp.status())));
+                }
+                break;
+            }
+
+            let body: ListaResponse<FeedItem> = resp
+                .json()
+                .await
+                .map_err(|e| FonteError::Desconhecido(e.to_string()))?;
+            let qtd = body.data.len();
+            todos_brutos.extend(body.data);
+            if qtd < 100 {
+                break;
+            }
         }
 
-        let body: ListaResponse<FeedItem> = resp
-            .json()
-            .await
-            .map_err(|e| FonteError::Desconhecido(e.to_string()))?;
-
-        Ok(body
-            .data
-            .into_iter()
-            .map(|c| {
-                let num = c
-                    .attributes
-                    .chapter
-                    .as_deref()
-                    .and_then(|s| s.parse::<f32>().ok())
-                    .map(|n| n.round() as i32);
-                let idioma = c.attributes.translated_language.as_deref().map(|lang| {
-                    match lang.to_lowercase().as_str() {
-                        "en" => "ENG".to_string(),
-                        "pt-br" | "pt" => "PT".to_string(),
-                        "ja" | "jp" => "JPN".to_string(),
-                        outro => outro.to_uppercase(),
-                    }
-                });
-                CapituloEncontrado {
-                    capitulo_id_fonte: c.id.clone(),
-                    numero: num,
-                    titulo: c.attributes.title,
-                    url: Some(format!("https://mangadex.org/chapter/{}", c.id)),
-                    idioma,
-                }
-            })
-            .collect())
+        Ok(deduplicar_capitulos_mangadex(todos_brutos))
     }
 
     async fn obter_capitulo(&self, capitulo_id_fonte: &str) -> Result<Vec<u8>, FonteError> {
@@ -302,5 +289,113 @@ impl Fonte for MangaDexFonte {
         }
 
         Ok(buffer.into_inner())
+    }
+}
+
+fn deduplicar_capitulos_mangadex(itens: Vec<FeedItem>) -> Vec<CapituloEncontrado> {
+    let mut out: Vec<CapituloEncontrado> = Vec::new();
+    let mut indices: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+
+    for c in itens {
+        let cap_raw = c
+            .attributes
+            .chapter
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let num = cap_raw.parse::<f32>().ok().map(|n| n.trunc() as i32);
+        let idioma = c.attributes.translated_language.as_deref().map(|lang| {
+            match lang.to_lowercase().as_str() {
+                "en" => "ENG".to_string(),
+                "pt-br" | "pt" => "PT".to_string(),
+                "ja" | "jp" => "JPN".to_string(),
+                outro => outro.to_uppercase(),
+            }
+        });
+        let titulo = c
+            .attributes
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let candidato = CapituloEncontrado {
+            capitulo_id_fonte: c.id.clone(),
+            numero: num,
+            titulo: titulo.clone(),
+            url: Some(format!("https://mangadex.org/chapter/{}", c.id)),
+            idioma: idioma.clone(),
+        };
+
+        if cap_raw.is_empty() {
+            out.push(candidato);
+            continue;
+        }
+
+        let chave = (cap_raw, idioma.unwrap_or_default());
+        if let Some(&idx) = indices.get(&chave) {
+            if out[idx].titulo.is_none() && titulo.is_some() {
+                out[idx] = candidato;
+            }
+        } else {
+            indices.insert(chave, out.len());
+            out.push(candidato);
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deduplica_multiplas_scans_do_mesmo_capitulo_preservando_titulo_e_idiomas() {
+        let itens = vec![
+            FeedItem {
+                id: "cap1-pt-sem-titulo".to_string(),
+                attributes: FeedAttrs {
+                    chapter: Some("1".to_string()),
+                    title: None,
+                    translated_language: Some("pt-br".to_string()),
+                },
+            },
+            FeedItem {
+                id: "cap1-pt-com-titulo".to_string(),
+                attributes: FeedAttrs {
+                    chapter: Some("1".to_string()),
+                    title: Some("O Sonho Profético".to_string()),
+                    translated_language: Some("pt-br".to_string()),
+                },
+            },
+            FeedItem {
+                id: "cap1-en".to_string(),
+                attributes: FeedAttrs {
+                    chapter: Some("1".to_string()),
+                    title: Some("The Prophetic Dream".to_string()),
+                    translated_language: Some("en".to_string()),
+                },
+            },
+            FeedItem {
+                id: "cap1-5-pt".to_string(),
+                attributes: FeedAttrs {
+                    chapter: Some("1.5".to_string()),
+                    title: Some("Extra".to_string()),
+                    translated_language: Some("pt-br".to_string()),
+                },
+            },
+        ];
+
+        let res = deduplicar_capitulos_mangadex(itens);
+        assert_eq!(res.len(), 3);
+        assert_eq!(res[0].capitulo_id_fonte, "cap1-pt-com-titulo");
+        assert_eq!(res[0].idioma.as_deref(), Some("PT"));
+        assert_eq!(res[1].capitulo_id_fonte, "cap1-en");
+        assert_eq!(res[1].idioma.as_deref(), Some("ENG"));
+        assert_eq!(res[2].capitulo_id_fonte, "cap1-5-pt");
     }
 }

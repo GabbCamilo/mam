@@ -29,6 +29,8 @@ pub struct FederatedQuery {
     pub max_concorrencia: usize,
     pub timeout_ms: u64,
     pub max_retries: usize,
+    #[serde(default)]
+    pub incluir_web_cdp: bool,
 }
 
 impl FederatedQuery {
@@ -42,6 +44,7 @@ impl FederatedQuery {
             max_concorrencia: 4,
             timeout_ms: 8_000,
             max_retries: 1,
+            incluir_web_cdp: false,
         }
     }
 
@@ -151,24 +154,51 @@ impl FederatedSearchEngine {
             }));
         }
 
-        for cfg in conectores_api {
+        // Ordena conectores priorizando fontes operacionais (e evitando indisponíveis no início)
+        let mut conectores_ordenados: Vec<&ConectorSiteConfig> = conectores_api.iter().collect();
+        let saude_map: std::collections::HashMap<String, crate::health_monitor::SourceHealthStatus> =
+            crate::health_monitor::SourceHealthMonitor::global()
+                .listar_todos()
+                .into_iter()
+                .map(|m| (m.fonte_id.to_lowercase(), m.estado))
+                .collect();
+        conectores_ordenados.sort_by_key(|c| {
+            match saude_map.get(&c.id.to_lowercase()) {
+                Some(crate::health_monitor::SourceHealthStatus::Operacional) => 0,
+                None => 1,
+                Some(crate::health_monitor::SourceHealthStatus::Degradada) => 2,
+                Some(crate::health_monitor::SourceHealthStatus::Indisponivel) => 3,
+            }
+        });
+
+        for cfg in conectores_ordenados {
             let cid = cfg.id.to_lowercase();
-            if cfg.api_busca.is_none() || !aptas.contains(&cid) {
+            if !aptas.contains(&cid) {
                 continue;
             }
             if !filtro_set.is_empty() && !filtro_set.contains(&cid) {
                 continue;
             }
-            fontes_consultadas += 1;
-            let cfg_clone = cfg.clone();
-            let sem_clone = Arc::clone(&semaforo);
-            let termo = consulta_principal.clone();
-            let retries = query.max_retries;
+            if cfg.api_busca.is_some() {
+                fontes_consultadas += 1;
+                let cfg_clone = cfg.clone();
+                let sem_clone = Arc::clone(&semaforo);
+                let termo = consulta_principal.clone();
+                let retries = query.max_retries;
 
-            handles.push(tokio::spawn(async move {
-                executar_api_conector_com_retry(cfg_clone, &termo, sem_clone, timeout_dur, retries)
-                    .await
-            }));
+                handles.push(tokio::spawn(async move {
+                    executar_api_conector_com_retry(cfg_clone, &termo, sem_clone, timeout_dur, retries)
+                        .await
+                }));
+            } else if query.incluir_web_cdp && cfg.url_busca.is_some() {
+                fontes_consultadas += 1;
+                let cfg_clone = cfg.clone();
+                let sem_clone = Arc::clone(&semaforo);
+                let termo = consulta_principal.clone();
+                handles.push(tokio::spawn(async move {
+                    executar_web_cdp_conector(cfg_clone, &termo, sem_clone).await
+                }));
+            }
         }
 
         let mut resultados = Vec::new();
@@ -286,6 +316,94 @@ async fn executar_fonte_com_retry(
                     tentativas,
                 });
             }
+        }
+    }
+}
+
+async fn executar_web_cdp_conector(
+    cfg: ConectorSiteConfig,
+    termo: &str,
+    semaforo: Arc<Semaphore>,
+) -> Result<Vec<FederatedSourceResult>, FederatedSourceError> {
+    let _permit = semaforo.acquire().await.map_err(|_| FederatedSourceError {
+        fonte_id: cfg.id.clone(),
+        motivo: "Semáforo encerrado".to_string(),
+        transitoria: false,
+        tentativas: 0,
+    })?;
+    if cfg
+        .url_busca
+        .as_deref()
+        .is_some_and(|u| u.contains(".example") || u.contains("127.0.0.1") || u.contains("localhost"))
+    {
+        return Ok(Vec::new());
+    }
+    let inicio_req = Instant::now();
+    let res = tokio::time::timeout(
+        Duration::from_secs(25),
+        crate::connectors::GerenciadorConectores::buscar_obras_via_cdp(&cfg, termo),
+    )
+    .await;
+    let lat_ms = inicio_req.elapsed().as_millis() as u64;
+    match res {
+        Ok(Ok(obras)) => {
+            crate::health_monitor::SourceHealthMonitor::global()
+                .registrar_sucesso(&cfg.id, lat_ms);
+            let tokens: Vec<String> = termo
+                .split(|c: char| !c.is_alphanumeric())
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| t.len() >= 2)
+                .collect();
+            Ok(obras
+                .into_iter()
+                .filter(|o| {
+                    if tokens.is_empty() {
+                        return true;
+                    }
+                    let t_low = o.titulo.to_lowercase();
+                    tokens.iter().any(|tok| t_low.contains(tok))
+                })
+                .map(|o| FederatedSourceResult {
+                    fonte_id: cfg.id.clone(),
+                    fonte_nome: cfg.nome.clone(),
+                    metadados: MetadataRecord::from_obra_encontrada(
+                        &cfg.id,
+                        &crate::fonte::ObraEncontrada {
+                            obra_id_fonte: o.obra_id_fonte,
+                            titulo: o.titulo,
+                            autor: o.autor,
+                            descricao: o.descricao,
+                            capa_url: o.capa_url,
+                        },
+                    ),
+                    confianca: 0.8,
+                })
+                .collect())
+        }
+        Ok(Err(err)) => {
+            crate::health_monitor::SourceHealthMonitor::global().registrar_falha(
+                &cfg.id,
+                lat_ms,
+                &err.to_string(),
+                false,
+            );
+            Err(FederatedSourceError {
+                fonte_id: cfg.id,
+                motivo: err.to_string(),
+                transitoria: false,
+                tentativas: 1,
+            })
+        }
+        Err(_) => {
+            let msg = "Timeout CDP após 25s".to_string();
+            crate::health_monitor::SourceHealthMonitor::global()
+                .registrar_falha(&cfg.id, lat_ms, &msg, false);
+            Err(FederatedSourceError {
+                fonte_id: cfg.id,
+                motivo: msg,
+                transitoria: true,
+                tentativas: 1,
+            })
         }
     }
 }
